@@ -1,6 +1,37 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { resolveDaemonUrl } from '../api/servicesCacheApi';
 import { ImpIcon } from './icons/ImpIcon';
+
+function computeOptimisticParentPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+
+  // Windows UNC path: \\server\share or \\server\share\sub...
+  if (trimmed.startsWith('\\\\')) {
+    const clean = trimmed.replace(/[\\/]+$/, '');
+    const parts = clean.slice(2).split(/[\\/]+/).filter(Boolean);
+    if (parts.length <= 2) return null;
+    return `\\\\${parts.slice(0, -1).join('\\')}`;
+  }
+
+  // Windows drive path: X:\ or X:\Sub...
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed)) {
+    const drive = trimmed[0].toUpperCase();
+    const rest = trimmed.slice(2).replace(/[\\/]+$/, '');
+    const parts = rest.split(/[\\/]+/).filter(Boolean);
+    if (parts.length === 0) return null;
+    if (parts.length === 1) return `${drive}:\\`;
+    return `${drive}:\\${parts.slice(0, -1).join('\\')}`;
+  }
+
+  // POSIX path: / or /a/b
+  if (trimmed === '/') return null;
+  const cleanPosix = trimmed.replace(/\/+$/, '');
+  if (!cleanPosix) return null;
+  const idx = cleanPosix.lastIndexOf('/');
+  if (idx <= 0) return '/';
+  return cleanPosix.slice(0, idx);
+}
 
 interface FsRootItem {
   label: string;
@@ -36,14 +67,45 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
   const [directories, setDirectories] = useState<FsDirEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
+
+  const abortPendingListing = () => {
+    requestSeqRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+  };
+
+  const handleClose = () => {
+    abortPendingListing();
+    onClose();
+  };
 
   const loadDirectory = async (pathToLoad?: string) => {
+    abortPendingListing();
+    const reqId = requestSeqRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    const trimmedPath = pathToLoad?.trim();
+    if (trimmedPath) {
+      setCurrentPath(trimmedPath);
+      setParentPath(computeOptimisticParentPath(trimmedPath));
+      setMediaFileCount(0);
+      setDirectories([]);
+    }
+
     setLoading(true);
     setError(null);
     try {
-      const q = pathToLoad ? `?path=${encodeURIComponent(pathToLoad)}` : '';
-      const resp = await fetch(resolveDaemonUrl(`/api/fs/list${q}`));
+      const q = trimmedPath ? `?path=${encodeURIComponent(trimmedPath)}` : '';
+      const resp = await fetch(resolveDaemonUrl(`/api/fs/list${q}`), {
+        signal: controller.signal,
+      });
       const json = await resp.json();
+      if (reqId !== requestSeqRef.current || controller.signal.aborted) return;
       if (json?.ok && json.data) {
         setCurrentPath(json.data.current_path || '');
         setParentPath(json.data.parent_path || null);
@@ -53,14 +115,26 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
         setError(json?.error || 'Unable to list directory');
       }
     } catch (e: any) {
+      if (
+        controller.signal.aborted ||
+        reqId !== requestSeqRef.current ||
+        e?.name === 'AbortError'
+      ) {
+        return;
+      }
       setError(e?.message || 'Failed to browse filesystem');
     } finally {
-      setLoading(false);
+      if (reqId === requestSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      abortPendingListing();
+      return;
+    }
     fetch(resolveDaemonUrl('/api/fs/roots'))
       .then((r) => r.json())
       .then((json) => {
@@ -70,6 +144,9 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
       })
       .catch(() => {});
     loadDirectory(initialPath?.trim() || undefined);
+    return () => {
+      abortPendingListing();
+    };
   }, [open]);
 
   // Whenever directory contents finish loading while open, place gamepad focus on the first subfolder
@@ -119,7 +196,7 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
     <div
       data-modal-root="true"
       data-folder-chooser-modal="true"
-      onClick={onClose}
+      onClick={handleClose}
       style={{
         position: 'fixed',
         inset: 0,
@@ -186,7 +263,7 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
           <button
             data-focusable="true"
             data-folder-chooser-close="true"
-            onClick={onClose}
+            onClick={handleClose}
             style={{
               padding: '6px 11px',
               borderRadius: 8,
@@ -310,9 +387,12 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
               Drives & Places
             </div>
             {roots.map((r) => {
+              const normRoot = r.path.replace(/[\\/]+$/, '');
               const active =
                 currentPath === r.path ||
-                (r.path !== '/' && currentPath.startsWith(r.path.replace(/\/+$/, '') + '/'));
+                (normRoot !== '' &&
+                  (currentPath.startsWith(normRoot + '/') ||
+                    currentPath.startsWith(normRoot + '\\')));
               return (
                 <button
                   key={r.path}
@@ -366,7 +446,7 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
           >
             {loading ? (
               <div style={{ padding: 24, textAlign: 'center', color: '#94a3b8', fontSize: 13 }}>
-                Reading directory…
+                Reading directory… (you can choose Select This Folder now without waiting)
               </div>
             ) : error ? (
               <div style={{ padding: 18, color: '#fda4af', fontSize: 12 }}>{error}</div>
@@ -458,6 +538,7 @@ export const FolderChooserModal: React.FC<FolderChooserModalProps> = ({
             disabled={!currentPath}
             onClick={() => {
               if (currentPath) {
+                abortPendingListing();
                 onSelectFolder(currentPath, suggestedLabel);
                 onClose();
               }

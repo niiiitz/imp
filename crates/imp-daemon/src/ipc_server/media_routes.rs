@@ -141,10 +141,22 @@ fn clean_fs_path(p: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(cleaned)
 }
 
+struct CancelOnDrop(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub(super) async fn fs_list_handler(
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> impl IntoResponse {
     let requested = params.get("path").cloned().unwrap_or_default();
+    let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _cancel_guard = CancelOnDrop(cancelled.clone());
+    let cancel_worker = cancelled.clone();
+
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<serde_json::Value> {
         let cleaned_req = imp_core::library::vdf::strip_windows_verbatim_prefix(&requested);
         let target_path = if cleaned_req.trim().is_empty() {
@@ -170,27 +182,46 @@ pub(super) async fn fs_list_handler(
         ];
         let video_exts = ["mp4", "mkv", "webm", "mov", "avi", "m4v"];
 
+        let started = std::time::Instant::now();
+        let mut probed_children = 0usize;
         let mut directories = Vec::new();
         let mut media_file_count = 0usize;
 
         if let Ok(entries) = std::fs::read_dir(&canonical) {
             for entry in entries.flatten() {
+                if cancel_worker.load(std::sync::atomic::Ordering::Relaxed) {
+                    anyhow::bail!("Cancelled");
+                }
                 let path = clean_fs_path(&entry.path());
                 let name = entry.file_name().to_string_lossy().to_string();
                 if name.starts_with('.') {
                     continue;
                 }
-                if path.is_dir() {
-                    // Quick shallow count of media files directly inside the child directory
+                let is_dir = match entry.file_type() {
+                    Ok(ft) if ft.is_dir() => true,
+                    Ok(ft) if ft.is_symlink() => path.is_dir(),
+                    Ok(_) => false,
+                    Err(_) => path.is_dir(),
+                };
+                if is_dir {
+                    // Time-budget shallow child probes so large SMB folders stay snappy
                     let mut child_media_count = 0usize;
-                    if let Ok(sub_entries) = std::fs::read_dir(&path) {
-                        for sub in sub_entries.flatten().take(250) {
-                            if let Some(ext) = sub.path().extension().and_then(|e| e.to_str()) {
-                                let lower = ext.to_ascii_lowercase();
-                                if audio_exts.contains(&lower.as_str())
-                                    || video_exts.contains(&lower.as_str())
-                                {
-                                    child_media_count += 1;
+                    if probed_children < 40
+                        && started.elapsed() < std::time::Duration::from_millis(350)
+                    {
+                        probed_children += 1;
+                        if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                            for sub in sub_entries.flatten().take(250) {
+                                if cancel_worker.load(std::sync::atomic::Ordering::Relaxed) {
+                                    anyhow::bail!("Cancelled");
+                                }
+                                if let Some(ext) = sub.path().extension().and_then(|e| e.to_str()) {
+                                    let lower = ext.to_ascii_lowercase();
+                                    if audio_exts.contains(&lower.as_str())
+                                        || video_exts.contains(&lower.as_str())
+                                    {
+                                        child_media_count += 1;
+                                    }
                                 }
                             }
                         }
@@ -944,6 +975,16 @@ mod tests {
             Some(r"\\fileserver.local\share\Music".to_string())
         );
         assert_eq!(lexical_clean_windows_abs_path("/home/player/Music"), None);
+    }
+
+    #[test]
+    fn test_cancel_on_drop_sets_flag() {
+        let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let _guard = super::CancelOnDrop(cancelled.clone());
+            assert!(!cancelled.load(std::sync::atomic::Ordering::Relaxed));
+        }
+        assert!(cancelled.load(std::sync::atomic::Ordering::Relaxed));
     }
 }
 
