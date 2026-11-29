@@ -176,13 +176,29 @@ export const VisualizerOverlayHud: React.FC<VisualizerOverlayHudProps> = ({
   void durationMs;
   void upNextTrack;
 
-  // 3. VH1-Style "Pop-Up Video" Speech-Bubble Factoids (18s .. T-20s, with 2-part sequential support)
-  const activeFactoid =
+  // 3. VH1-Style "Pop-Up Video" Speech-Bubble Factoids (18s .. T-4s, alternating left/right per whole factoid)
+  const activeFactoidIdx =
     !suppressFactoids && !showMtvIntroChyron && !showUpNextFlyover
-      ? factoidBubbles.find(
+      ? factoidBubbles.findIndex(
           (b) => posSec >= b.start_sec && posSec < b.start_sec + b.duration_sec,
-        ) || null
-      : null;
+        )
+      : -1;
+  const activeFactoid = activeFactoidIdx >= 0 ? factoidBubbles[activeFactoidIdx] : null;
+
+  let wholeFactoidIdx = 0;
+  for (let i = 1; i <= activeFactoidIdx; i++) {
+    const prev = factoidBubbles[i - 1];
+    const cur = factoidBubbles[i];
+    const isContinuation =
+      (cur.part_index ?? 1) > 1 &&
+      prev.category === cur.category &&
+      prev.headline === cur.headline &&
+      prev.source === cur.source;
+    if (!isContinuation) {
+      wholeFactoidIdx++;
+    }
+  }
+  const factoidSide: 'left' | 'right' = wholeFactoidIdx % 2 === 0 ? 'left' : 'right';
 
   const comicFontFamily =
     '"Comic Sans MS", "Chalkboard SE", "Comic Neue", "Marker Felt", "Trebuchet MS", cursive, sans-serif';
@@ -396,23 +412,24 @@ export const VisualizerOverlayHud: React.FC<VisualizerOverlayHudProps> = ({
         </div>
       )}
 
-      {/* 3. VH1-Style "Pop-Up Video" Speech Bubble (Bottom-Center, 2x Comic Outlined Off-White) */}
+      {/* 3. VH1-Style "Pop-Up Video" Speech Bubble (Elevated, Alternating Left/Right, 2x Comic Outlined Off-White) */}
       {activeFactoid && factoidEnv > 0.01 && (
         <div
           style={{
             position: 'absolute',
-            bottom: oskOrModalOpen ? 190 : 82,
-            left: '50%',
+            bottom: oskOrModalOpen ? 'calc(190px + 14vh)' : 'calc(82px + 18vh)',
+            left: factoidSide === 'left' ? '4.5vw' : undefined,
+            right: factoidSide === 'right' ? '4.5vw' : undefined,
             display: 'flex',
             flexDirection: 'column',
-            alignItems: 'center',
+            alignItems: factoidSide === 'left' ? 'flex-start' : 'flex-end',
             width: 'fit-content',
-            maxWidth: 'min(960px, 90vw)',
+            maxWidth: 'min(760px, 76vw)',
             opacity: factoidEnv,
             filter:
               'drop-shadow(5px 5px 0 rgba(17, 17, 20, 0.88)) drop-shadow(0 10px 24px rgba(0, 0, 0, 0.42))',
-            transform: `translateX(-50%) scale(${(0.92 + factoidEnv * 0.08).toFixed(3)}) translateY(${((1 - factoidEnv) * 8).toFixed(1)}px)`,
-            transformOrigin: 'bottom center',
+            transform: `scale(${(0.92 + factoidEnv * 0.08).toFixed(3)}) translate(${((1 - factoidEnv) * (factoidSide === 'left' ? -18 : 18)).toFixed(1)}px, ${((1 - factoidEnv) * 8).toFixed(1)}px)`,
+            transformOrigin: factoidSide === 'left' ? 'bottom left' : 'bottom right',
           }}
         >
           <div
@@ -478,20 +495,25 @@ export const VisualizerOverlayHud: React.FC<VisualizerOverlayHudProps> = ({
               {activeFactoid.body}
             </div>
           </div>
-          {/* Speech Bubble Pointer Tail (Bottom-Center) */}
+          {/* Speech Bubble Pointer Tail (Offset Toward Active Side) */}
           <svg
             width="36"
             height="22"
             viewBox="0 0 36 22"
             style={{
               marginTop: -3.5,
+              marginLeft: factoidSide === 'left' ? 44 : 0,
+              marginRight: factoidSide === 'right' ? 44 : 0,
               zIndex: 1,
               display: 'block',
             }}
           >
-            <path d="M2 0 L34 0 L18 20 Z" fill="#FAF7EE" />
             <path
-              d="M3 0 L18 19 L33 0"
+              d={factoidSide === 'left' ? 'M2 0 L34 0 L6 20 Z' : 'M2 0 L34 0 L30 20 Z'}
+              fill="#FAF7EE"
+            />
+            <path
+              d={factoidSide === 'left' ? 'M3 0 L6 19 L33 0' : 'M3 0 L30 19 L33 0'}
               fill="none"
               stroke="#141418"
               strokeWidth="3.5"

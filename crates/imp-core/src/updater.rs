@@ -1153,13 +1153,19 @@ fn install_linux_icons_and_desktop_entries(
 
         // Install multi-resolution RGBA PNGs into `~/.local/share/icons/hicolor/<size>/apps/org.imp.player.png`
         // and `~/.local/share/pixmaps/org.imp.player.png` so Steam Frame's program launcher, app launch history,
-        // and KDE Plasma always resolve `Icon=org.imp.player` at native resolution.
+        // and KDE Plasma always resolve the crisp 1024x1024 icon.
         let hicolor_root = home.join(".local/share/icons/hicolor");
-        let fallback_icon = ui_dest_dir.join("simp-icon-256.png");
-        let fallback_icon = if fallback_icon.is_file() {
-            fallback_icon
-        } else {
-            ui_dest_dir.join("simp-icon-dark.png")
+        let hires_icon = {
+            let dark = ui_dest_dir.join("simp-icon-dark.png");
+            let px512 = ui_dest_dir.join("simp-icon-512.png");
+            let px256 = ui_dest_dir.join("simp-icon-256.png");
+            if dark.is_file() {
+                dark
+            } else if px512.is_file() {
+                px512
+            } else {
+                px256
+            }
         };
 
         for (size_dir, file_name) in [
@@ -1170,32 +1176,42 @@ fn install_linux_icons_and_desktop_entries(
             ("128x128", "simp-icon-128.png"),
             ("256x256", "simp-icon-256.png"),
             ("512x512", "simp-icon-512.png"),
+            ("1024x1024", "simp-icon-dark.png"),
         ] {
             let src_png = {
                 let candidate = ui_dest_dir.join(file_name);
                 if candidate.is_file() {
                     candidate
                 } else {
-                    fallback_icon.clone()
+                    hires_icon.clone()
                 }
             };
             if src_png.is_file() {
                 let apps_icon_dir = hicolor_root.join(size_dir).join("apps");
                 let _ = std::fs::create_dir_all(&apps_icon_dir);
                 let _ = std::fs::copy(&src_png, apps_icon_dir.join("org.imp.player.png"));
+                let _ = std::fs::copy(&src_png, apps_icon_dir.join("imp-player-ui.png"));
                 let _ = std::fs::copy(&src_png, apps_icon_dir.join("imp.png"));
             }
         }
 
-        if fallback_icon.is_file() {
+        let direct_icon_path = home.join(".local/share/icons/org.imp.player.png");
+        if hires_icon.is_file() {
             let icons_base = home.join(".local/share/icons");
             let pixmaps_dir = home.join(".local/share/pixmaps");
             let _ = std::fs::create_dir_all(&icons_base);
             let _ = std::fs::create_dir_all(&pixmaps_dir);
-            let _ = std::fs::copy(&fallback_icon, icons_base.join("org.imp.player.png"));
-            let _ = std::fs::copy(&fallback_icon, pixmaps_dir.join("org.imp.player.png"));
-            let _ = std::fs::copy(&fallback_icon, pixmaps_dir.join("imp.png"));
+            let _ = std::fs::copy(&hires_icon, &direct_icon_path);
+            let _ = std::fs::copy(&hires_icon, pixmaps_dir.join("org.imp.player.png"));
+            let _ = std::fs::copy(&hires_icon, pixmaps_dir.join("imp-player-ui.png"));
+            let _ = std::fs::copy(&hires_icon, pixmaps_dir.join("imp.png"));
         }
+
+        let desktop_icon_value = if direct_icon_path.is_file() {
+            direct_icon_path.to_string_lossy().into_owned()
+        } else {
+            "org.imp.player".to_string()
+        };
 
         let apps_dir = home.join(".local/share/applications");
         let _ = std::fs::create_dir_all(&apps_dir);
@@ -1205,9 +1221,9 @@ fn install_linux_icons_and_desktop_entries(
             if let Ok(raw_desktop) = std::fs::read_to_string(desktop_file) {
                 let rendered = raw_desktop
                     .replace("__IMP_BIN__", &bin_str)
-                    .replace("__IMP_ICON__", "org.imp.player")
+                    .replace("__IMP_ICON__", &desktop_icon_value)
                     .replace("__SIMP_BIN__", &bin_str)
-                    .replace("__SIMP_ICON__", "org.imp.player");
+                    .replace("__SIMP_ICON__", &desktop_icon_value);
                 let dest_desktop = apps_dir.join("org.imp.player.desktop");
                 if std::fs::write(&dest_desktop, rendered).is_ok() {
                     let _ = std::fs::set_permissions(
@@ -1229,7 +1245,7 @@ fn install_linux_icons_and_desktop_entries(
         ] {
             let alias_path = apps_dir.join(format!("{alias_id}.desktop"));
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=Imp\nExec={bin_str}\nIcon=org.imp.player\nNoDisplay=true\nStartupWMClass={alias_id}\n"
+                "[Desktop Entry]\nType=Application\nName=Imp\nExec={bin_str}\nIcon={desktop_icon_value}\nNoDisplay=true\nStartupWMClass={alias_id}\n"
             );
             if std::fs::write(&alias_path, content).is_ok() {
                 let _ = std::fs::set_permissions(&alias_path, std::fs::Permissions::from_mode(0o644));

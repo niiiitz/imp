@@ -5,8 +5,12 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{mpsc, OnceLock};
+use std::sync::mpsc;
+#[cfg(not(target_env = "msvc"))]
+use std::sync::OnceLock;
 
+#[cfg(target_env = "msvc")]
+use webview2_com::Microsoft::Web::WebView2::Win32::CreateCoreWebView2EnvironmentWithOptions;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Controller, ICoreWebView2Controller2, ICoreWebView2Environment,
     ICoreWebView2EnvironmentOptions, COREWEBVIEW2_COLOR, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
@@ -20,17 +24,23 @@ use webview2_com::{
     PermissionRequestedEventHandler, WebMessageReceivedEventHandler,
     WindowCloseRequestedEventHandler,
 };
-use windows::core::{s, w, Interface, HRESULT, PCWSTR, PWSTR};
+#[cfg(not(target_env = "msvc"))]
+use windows::core::s;
+use windows::core::{w, Interface, HRESULT, PCWSTR, PWSTR};
+#[cfg(not(target_env = "msvc"))]
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Foundation::{
-    BOOL, COLORREF, E_FAIL, E_POINTER, HINSTANCE, HMODULE, HWND, LPARAM, LRESULT, RECT,
-    RPC_E_CHANGED_MODE, S_FALSE, S_OK, WPARAM,
+    BOOL, COLORREF, E_FAIL, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, RPC_E_CHANGED_MODE,
+    S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(not(target_env = "msvc"))]
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::WinRT::EventRegistrationToken;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -56,13 +66,15 @@ pub const WM_IMP_QUIT_APP: u32 = WM_APP + 42;
 pub const WM_IMP_SET_FULLSCREEN: u32 = WM_APP + 43;
 pub const WM_IMP_TOGGLE_FULLSCREEN: u32 = WM_APP + 44;
 
-#[cfg(has_embedded_webview2_loader)]
+#[cfg(all(not(target_env = "msvc"), has_embedded_webview2_loader))]
 const EMBEDDED_WEBVIEW2_LOADER_DLL: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/WebView2Loader.dll"));
 
 static MAIN_HWND_RAW: AtomicIsize = AtomicIsize::new(0);
+#[cfg(not(target_env = "msvc"))]
 static WEBVIEW2_LOADER_MODULE: OnceLock<isize> = OnceLock::new();
 
+#[cfg(not(target_env = "msvc"))]
 type CreateEnvWithOptionsFn = unsafe extern "system" fn(
     browser_executable_folder: PCWSTR,
     user_data_folder: PCWSTR,
@@ -103,6 +115,7 @@ fn to_wide<S: AsRef<OsStr>>(s: S) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(not(target_env = "msvc"))]
 fn ensure_extracted_loader_dll(dest: &Path) -> bool {
     #[cfg(has_embedded_webview2_loader)]
     {
@@ -130,6 +143,7 @@ fn ensure_extracted_loader_dll(dest: &Path) -> bool {
     }
 }
 
+#[cfg(not(target_env = "msvc"))]
 fn try_load_dll_path(path: &Path) -> Option<HMODULE> {
     if !path.is_file() {
         return None;
@@ -138,6 +152,7 @@ fn try_load_dll_path(path: &Path) -> Option<HMODULE> {
     unsafe { LoadLibraryW(PCWSTR(wide.as_ptr())).ok() }
 }
 
+#[cfg(not(target_env = "msvc"))]
 fn load_create_env_fn() -> Result<CreateEnvWithOptionsFn, String> {
     let hmod = if let Some(&raw) = WEBVIEW2_LOADER_MODULE.get() {
         HMODULE(raw)
@@ -441,7 +456,7 @@ unsafe extern "system" fn wnd_proc(
 }
 
 fn create_webview2_environment(
-    create_env_fn: CreateEnvWithOptionsFn,
+    #[cfg(not(target_env = "msvc"))] create_env_fn: CreateEnvWithOptionsFn,
     user_data_dir: &Path,
     additional_args: &str,
 ) -> Result<ICoreWebView2Environment, String> {
@@ -453,19 +468,35 @@ fn create_webview2_environment(
     let user_data_w = to_wide(user_data_dir);
 
     let (tx, rx) = mpsc::channel();
+    #[cfg(not(target_env = "msvc"))]
     let env_opts_raw = env_options.as_raw();
+    #[cfg(target_env = "msvc")]
+    let env_opts_for_cb = env_options.clone();
     let user_data_ptr = user_data_w.as_ptr();
 
     CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
         Box::new(move |handler| unsafe {
-            (create_env_fn)(
-                PCWSTR::null(),
-                PCWSTR(user_data_ptr),
-                env_opts_raw,
-                handler.as_raw(),
-            )
-            .ok()
-            .map_err(webview2_com::Error::WindowsError)
+            #[cfg(target_env = "msvc")]
+            {
+                CreateCoreWebView2EnvironmentWithOptions(
+                    PCWSTR::null(),
+                    PCWSTR(user_data_ptr),
+                    &env_opts_for_cb,
+                    &handler,
+                )
+                .map_err(webview2_com::Error::WindowsError)
+            }
+            #[cfg(not(target_env = "msvc"))]
+            {
+                (create_env_fn)(
+                    PCWSTR::null(),
+                    PCWSTR(user_data_ptr),
+                    env_opts_raw,
+                    handler.as_raw(),
+                )
+                .ok()
+                .map_err(webview2_com::Error::WindowsError)
+            }
         }),
         Box::new(move |error_code, environment| {
             error_code?;
@@ -528,6 +559,7 @@ fn run_webview2_window(url: &str, is_worker: bool) -> Result<(), String> {
         ComApartmentGuard(false)
     };
 
+    #[cfg(not(target_env = "msvc"))]
     let create_env_fn = load_create_env_fn()?;
 
     let class_name = if is_worker {
@@ -687,7 +719,12 @@ fn run_webview2_window(url: &str, is_worker: bool) -> Result<(), String> {
          --disable-features=HardwareMediaKeyHandling,MediaSessionService"
     };
 
-    let env = match create_webview2_environment(create_env_fn, &user_data_dir, additional_args) {
+    let env = match create_webview2_environment(
+        #[cfg(not(target_env = "msvc"))]
+        create_env_fn,
+        &user_data_dir,
+        additional_args,
+    ) {
         Ok(env) => env,
         Err(err) => {
             unsafe {

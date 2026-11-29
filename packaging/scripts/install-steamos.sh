@@ -213,13 +213,17 @@ echo "✓ Installed Web UI:     ${UI_DEST}"
 
 # 5. Install FreeDesktop / KDE Plasma / Steam Frame Icons & Desktop Launcher (.desktop)
 mkdir -p "${HOME}/.local/share/icons" "${HOME}/.local/share/pixmaps"
-for sz in 16 32 48 64 128 256 512; do
+for sz in 16 32 48 64 128 256 512 1024; do
   SZ_DIR="${HOME}/.local/share/icons/hicolor/${sz}x${sz}/apps"
   mkdir -p "${SZ_DIR}"
-  if [[ -f "${UI_DEST}/simp-icon-${sz}.png" ]]; then
-    cp "${UI_DEST}/simp-icon-${sz}.png" "${SZ_DIR}/org.imp.player.png"
-    cp "${UI_DEST}/simp-icon-${sz}.png" "${SZ_DIR}/imp-player-ui.png"
-    cp "${UI_DEST}/simp-icon-${sz}.png" "${SZ_DIR}/imp.png"
+  SRC_PNG="${UI_DEST}/simp-icon-${sz}.png"
+  if [[ "${sz}" == "1024" ]]; then
+    SRC_PNG="${UI_DEST}/simp-icon-dark.png"
+  fi
+  if [[ -f "${SRC_PNG}" ]]; then
+    cp "${SRC_PNG}" "${SZ_DIR}/org.imp.player.png"
+    cp "${SRC_PNG}" "${SZ_DIR}/imp-player-ui.png"
+    cp "${SRC_PNG}" "${SZ_DIR}/imp.png"
   elif [[ -f "${UI_DEST}/simp-icon-dark.png" ]]; then
     cp "${UI_DEST}/simp-icon-dark.png" "${SZ_DIR}/org.imp.player.png"
     cp "${UI_DEST}/simp-icon-dark.png" "${SZ_DIR}/imp-player-ui.png"
@@ -227,27 +231,36 @@ for sz in 16 32 48 64 128 256 512; do
   fi
 done
 
-PRIMARY_ICON="${UI_DEST}/simp-icon-256.png"
+PRIMARY_ICON="${UI_DEST}/simp-icon-dark.png"
 if [[ ! -f "${PRIMARY_ICON}" ]]; then
-  PRIMARY_ICON="${UI_DEST}/simp-icon-dark.png"
+  PRIMARY_ICON="${UI_DEST}/simp-icon-512.png"
+fi
+if [[ ! -f "${PRIMARY_ICON}" ]]; then
+  PRIMARY_ICON="${UI_DEST}/simp-icon-256.png"
 fi
 if [[ -f "${PRIMARY_ICON}" ]]; then
   cp "${PRIMARY_ICON}" "${HOME}/.local/share/icons/org.imp.player.png"
   cp "${PRIMARY_ICON}" "${HOME}/.local/share/pixmaps/org.imp.player.png"
   cp "${PRIMARY_ICON}" "${HOME}/.local/share/pixmaps/imp-player-ui.png"
+  cp "${PRIMARY_ICON}" "${HOME}/.local/share/pixmaps/imp.png"
 fi
 
 if command -v gtk-update-icon-cache >/dev/null 2>&1; then
   gtk-update-icon-cache -f -t "${HOME}/.local/share/icons/hicolor" >/dev/null 2>&1 || true
 fi
 
+DESKTOP_ICON="org.imp.player"
+if [[ -f "${HOME}/.local/share/icons/org.imp.player.png" ]]; then
+  DESKTOP_ICON="${HOME}/.local/share/icons/org.imp.player.png"
+fi
+
 DESKTOP_DEST="${APPLICATIONS_DIR}/org.imp.player.desktop"
 rm -f "${APPLICATIONS_DIR}/org.simp.player.desktop" >/dev/null 2>&1 || true
 sed \
   -e "s|__IMP_BIN__|${BIN_DEST}/imp|g" \
-  -e "s|__IMP_ICON__|org.imp.player|g" \
+  -e "s|__IMP_ICON__|${DESKTOP_ICON}|g" \
   -e "s|__SIMP_BIN__|${BIN_DEST}/imp|g" \
-  -e "s|__SIMP_ICON__|org.imp.player|g" \
+  -e "s|__SIMP_ICON__|${DESKTOP_ICON}|g" \
   "${DESKTOP_SRC}" > "${DESKTOP_DEST}"
 chmod 0755 "${DESKTOP_DEST}"
 
@@ -260,7 +273,7 @@ for alias_id in "imp-player-ui" "imp" "chrome-127.0.0.1__-Default" "chrome-http_
 Type=Application
 Name=IMP
 Exec=${BIN_DEST}/imp
-Icon=org.imp.player
+Icon=${DESKTOP_ICON}
 NoDisplay=true
 StartupWMClass=${alias_id}
 EOF
@@ -276,8 +289,9 @@ echo "✓ Installed launcher:   ${DESKTOP_DEST}"
 OPENVR_DEST_DIR="${INSTALL_ROOT}/openvr"
 mkdir -p "${OPENVR_DEST_DIR}"
 if [[ -f "${PRIMARY_ICON}" ]]; then
-  cp "${PRIMARY_ICON}" "${OPENVR_DEST_DIR}/simp-icon-256.png"
   cp "${PRIMARY_ICON}" "${OPENVR_DEST_DIR}/simp-icon-dark.png"
+  cp "${PRIMARY_ICON}" "${OPENVR_DEST_DIR}/simp-icon-512.png"
+  cp "${PRIMARY_ICON}" "${OPENVR_DEST_DIR}/simp-icon-256.png"
 fi
 VRMANIFEST_DIR="$(dirname "${VRMANIFEST_SRC}")"
 for vr_json in "${VRMANIFEST_DIR}"/*.json; do
@@ -290,10 +304,10 @@ if [[ -f "${VRMANIFEST_SRC}" ]]; then
   sed \
     -e "s|__IMP_BIN__|${BIN_DEST}/imp|g" \
     -e "s|__IMP_ACTIONS__|${OPENVR_DEST_DIR}/actions.json|g" \
-    -e "s|__IMP_ICON__|${OPENVR_DEST_DIR}/simp-icon-256.png|g" \
+    -e "s|__IMP_ICON__|${OPENVR_DEST_DIR}/simp-icon-dark.png|g" \
     -e "s|__SIMP_BIN__|${BIN_DEST}/imp|g" \
     -e "s|__SIMP_ACTIONS__|${OPENVR_DEST_DIR}/actions.json|g" \
-    -e "s|__SIMP_ICON__|${OPENVR_DEST_DIR}/simp-icon-256.png|g" \
+    -e "s|__SIMP_ICON__|${OPENVR_DEST_DIR}/simp-icon-dark.png|g" \
     "${VRMANIFEST_SRC}" > "${OPENVR_DEST_DIR}/org.imp.player.vrmanifest"
   chmod 0644 "${OPENVR_DEST_DIR}/org.imp.player.vrmanifest"
   # Register IMP's `.vrmanifest` in SteamVR's `appconfig.json` when present so SteamVR loads VR controller bindings automatically

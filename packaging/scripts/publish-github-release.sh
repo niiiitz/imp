@@ -28,12 +28,15 @@ TAG="v${TAG#v}"
 VERSION="${TAG#v}"
 
 SKIP_BUILD_FLAG="${IMP_SKIP_BUILD:-${SIMP_SKIP_BUILD:-0}}"
+SKIP_WINDOWS_FLAG="${IMP_SKIP_WINDOWS:-${SIMP_SKIP_WINDOWS:-0}}"
 if [[ "${SKIP_BUILD_FLAG}" != "1" ]]; then
   IMP_TARGET_ARCH=x86_64 ./packaging/scripts/package-release.sh "${VERSION}"
   IMP_TARGET_ARCH=aarch64 IMP_SKIP_UI_BUILD=1 IMP_SKIP_DECKY_BUILD=1 ./packaging/scripts/package-release.sh "${VERSION}"
   # Keep the generic `imp-steamos-userland.tar.gz` pointed at the x86_64 archive
   cp -f "dist/imp-steamos-userland-x86_64.tar.gz" "dist/imp-steamos-userland.tar.gz"
-  IMP_SKIP_UI_BUILD=1 ./packaging/scripts/package-windows.sh "${VERSION}"
+  if [[ "${SKIP_WINDOWS_FLAG}" != "1" ]]; then
+    IMP_SKIP_UI_BUILD=1 ./packaging/scripts/package-windows.sh "${VERSION}"
+  fi
   if [[ "$(uname -s)" == "Darwin" ]]; then
     ./packaging/scripts/package-macos.sh "${VERSION}"
   fi
@@ -41,7 +44,7 @@ fi
 
 # Generate legacy `simp-*` transition bridge archives so v0.8.x installs on the alpha
 # channel can self-update cleanly to v0.9.0-alpha.1+ (`simp.exe` / `bin/simp`).
-if [[ -d "dist/imp-windows-portable" && -f "dist/imp-windows-portable/Imp.exe" ]]; then
+if [[ "${SKIP_WINDOWS_FLAG}" != "1" && -d "dist/imp-windows-portable" && -f "dist/imp-windows-portable/Imp.exe" ]]; then
   rm -rf "dist/simp-windows-portable" "dist/simp-windows-portable-x86_64.zip"
   cp -a "dist/imp-windows-portable" "dist/simp-windows-portable"
   mv -f "dist/simp-windows-portable/Imp.exe" "dist/simp-windows-portable/simp.exe"
@@ -184,6 +187,7 @@ else:
 
 existing_assets = {a["name"]: a["id"] for a in rel.get("assets", [])}
 
+skip_windows = os.environ.get("IMP_SKIP_WINDOWS", os.environ.get("SIMP_SKIP_WINDOWS", "0")) == "1"
 assets = [
     ("dist/imp-steamos-userland-aarch64.tar.gz", "application/gzip"),
     ("dist/imp-steamos-userland-x86_64.tar.gz", "application/gzip"),
@@ -196,6 +200,8 @@ assets = [
     ("dist/IMP-macos-arm64.zip", "application/zip"),
     ("dist/IMP-macos-x86_64.zip", "application/zip"),
 ]
+if skip_windows:
+    assets = [a for a in assets if "windows-portable" not in a[0]]
 
 for path, ctype in assets:
     if not os.path.isfile(path):

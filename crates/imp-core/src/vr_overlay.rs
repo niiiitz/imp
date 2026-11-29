@@ -61,32 +61,40 @@ pub fn ensure_vrmanifest_installed() -> Option<PathBuf> {
         }
     };
     let icon_path = {
-        let primary_256 = install_root.join("ui/simp-icon-256.png");
         let primary_dark = install_root.join("ui/simp-icon-dark.png");
-        if primary_256.is_file() {
-            primary_256
-        } else if primary_dark.is_file() {
+        let primary_512 = install_root.join("ui/simp-icon-512.png");
+        let primary_256 = install_root.join("ui/simp-icon-256.png");
+        if primary_dark.is_file() {
             primary_dark
+        } else if primary_512.is_file() {
+            primary_512
+        } else if primary_256.is_file() {
+            primary_256
         } else if let Ok(exe) = std::env::current_exe() {
-            let exe_256 = exe.parent().map(|p| p.join("ui/simp-icon-256.png"));
             let exe_dark = exe.parent().map(|p| p.join("ui/simp-icon-dark.png"));
-            if let Some(p) = exe_256.filter(|p| p.is_file()) {
+            let exe_512 = exe.parent().map(|p| p.join("ui/simp-icon-512.png"));
+            let exe_256 = exe.parent().map(|p| p.join("ui/simp-icon-256.png"));
+            if let Some(p) = exe_dark.filter(|p| p.is_file()) {
+                p
+            } else if let Some(p) = exe_512.filter(|p| p.is_file()) {
                 p
             } else {
-                exe_dark.unwrap_or(primary_256)
+                exe_256.unwrap_or(primary_dark)
             }
         } else {
-            primary_256
+            primary_dark
         }
     };
-    let local_openvr_icon = openvr_dir.join("simp-icon-256.png");
     let local_openvr_dark = openvr_dir.join("simp-icon-dark.png");
+    let local_openvr_512 = openvr_dir.join("simp-icon-512.png");
+    let local_openvr_256 = openvr_dir.join("simp-icon-256.png");
     if icon_path.is_file() {
-        let _ = std::fs::copy(&icon_path, &local_openvr_icon);
         let _ = std::fs::copy(&icon_path, &local_openvr_dark);
+        let _ = std::fs::copy(&icon_path, &local_openvr_512);
+        let _ = std::fs::copy(&icon_path, &local_openvr_256);
     }
-    let manifest_icon = if local_openvr_icon.is_file() {
-        &local_openvr_icon
+    let manifest_icon = if local_openvr_dark.is_file() {
+        &local_openvr_dark
     } else {
         &icon_path
     };
@@ -119,8 +127,25 @@ pub fn ensure_vrmanifest_installed() -> Option<PathBuf> {
     Some(manifest_path)
 }
 
+fn png_dimensions_below(path: &Path, min_px: u32) -> bool {
+    use std::io::Read;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 24];
+    if file.read_exact(&mut header).is_err() {
+        return false;
+    }
+    if &header[0..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR" {
+        return false;
+    }
+    let width = u32::from_be_bytes([header[16], header[17], header[18], header[19]]);
+    let height = u32::from_be_bytes([header[20], header[21], header[22], header[23]]);
+    width < min_px || height < min_px
+}
+
 /// Scans Steam `userdata/*/config/shortcuts.vdf` and populates the SIMP icon path + `grid/` artwork
-/// whenever a Non-Steam shortcut for SIMP was added with a blank `icon` field.
+/// whenever a Non-Steam shortcut for SIMP was added with a blank or low-res `icon` field.
 fn ensure_steam_shortcuts_icon_populated(home: &Path, icon_path: &Path) {
     let icon_str = icon_path.to_string_lossy();
     for steam_root in [
@@ -151,7 +176,7 @@ fn ensure_steam_shortcuts_icon_populated(home: &Path, icon_path: &Path) {
                 for appid in appids {
                     for suffix in ["_icon.png", "p.png", "_hero.png", "_logo.png", ".png"] {
                         let dest = grid_dir.join(format!("{appid}{suffix}"));
-                        if !dest.is_file() {
+                        if !dest.is_file() || png_dimensions_below(&dest, 512) {
                             let _ = std::fs::copy(icon_path, &dest);
                         }
                     }
@@ -221,8 +246,13 @@ pub fn patch_shortcuts_vdf_icon(raw: &[u8], icon_path: &str) -> (Option<Vec<u8>>
                                     is_simp = true;
                                 } else if key == "icon" {
                                     let trimmed = val.trim();
+                                    let is_legacy_lowres = trimmed != icon_path
+                                        && ["simp-icon-256.png", "simp-icon-128.png", "simp-icon-64.png", "simp-icon-48.png"]
+                                            .iter()
+                                            .any(|low| trimmed.ends_with(low));
                                     let needs_update = trimmed.is_empty()
                                         || !trimmed.ends_with(".png")
+                                        || is_legacy_lowres
                                         || (trimmed != icon_path && !Path::new(trimmed).is_file());
                                     if needs_update {
                                         empty_icon_span = Some((val_start, val_start + v_len));
@@ -615,5 +645,46 @@ mod tests {
         assert!(patched_bytes
             .windows(icon_target.len())
             .any(|w| w == icon_target.as_bytes()));
+
+        // Existing legacy 256px icon path should upgrade to 1024px `simp-icon-dark.png`
+        let old_icon = "/home/deck/.local/share/imp/ui/simp-icon-256.png";
+        let mut raw_lowres = Vec::new();
+        raw_lowres.extend_from_slice(b"\x00shortcuts\x00\x000\x00");
+        raw_lowres.extend_from_slice(b"\x02appid\x00\x78\x56\x34\x12");
+        raw_lowres.extend_from_slice(b"\x01AppName\x00IMP\x00");
+        raw_lowres.extend_from_slice(b"\x01Exe\x00\"/home/deck/.local/share/imp/bin/imp\"\x00");
+        raw_lowres.extend_from_slice(b"\x01icon\x00");
+        raw_lowres.extend_from_slice(old_icon.as_bytes());
+        raw_lowres.push(0);
+        raw_lowres.extend_from_slice(b"\x08\x08\x08");
+        let (upgraded, _) = patch_shortcuts_vdf_icon(&raw_lowres, icon_target);
+        let upgraded_bytes = upgraded.expect("should upgrade legacy 256px shortcut icon");
+        assert!(upgraded_bytes
+            .windows(icon_target.len())
+            .any(|w| w == icon_target.as_bytes()));
+    }
+
+    #[test]
+    fn test_png_dimensions_below_threshold() {
+        let make_png_header = |w: u32, h: u32| -> [u8; 24] {
+            let mut buf = [0u8; 24];
+            buf[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+            buf[8..12].copy_from_slice(&13u32.to_be_bytes());
+            buf[12..16].copy_from_slice(b"IHDR");
+            buf[16..20].copy_from_slice(&w.to_be_bytes());
+            buf[20..24].copy_from_slice(&h.to_be_bytes());
+            buf
+        };
+        let pid = std::process::id();
+        let low_path = PathBuf::from(format!("/tmp/imp_test_low_{pid}.png"));
+        let hi_path = PathBuf::from(format!("/tmp/imp_test_hi_{pid}.png"));
+        std::fs::write(&low_path, make_png_header(256, 256)).unwrap();
+        std::fs::write(&hi_path, make_png_header(1024, 1024)).unwrap();
+
+        assert!(png_dimensions_below(&low_path, 512));
+        assert!(!png_dimensions_below(&hi_path, 512));
+
+        let _ = std::fs::remove_file(&low_path);
+        let _ = std::fs::remove_file(&hi_path);
     }
 }

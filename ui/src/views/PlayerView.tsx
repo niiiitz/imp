@@ -50,6 +50,7 @@ import { getSourceThemeForTrack, getSourceThemeCssVars } from '../theme/sourceTh
 import { PlayerUpNextStrip } from './player/PlayerUpNextStrip';
 import { PlayerTrackContextModal } from './player/PlayerTrackContextModal';
 import { PlayerVideoStage } from './player/PlayerVideoStage';
+import { PlayerLyricsOverlay } from './player/PlayerLyricsOverlay';
 import { type ActiveCommentBubble, formatCommentTs, PlayerTransportBar } from './player/PlayerTransportBar';
 import {
   getSceneDescriptor,
@@ -1997,13 +1998,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         scCommentsEnabled={scCommentsEnabled}
         scWaveformBars={scWaveformBars}
         trackPropsState={trackPropsState}
-        lyricsKaraokeEnabled={lyricsKaraokeEnabled}
-        karaokeModeActive={dspState.vocal_mode === 'vocal_remover' && lyricsKaraokeEnabled}
         idleOpacityPct={idleOpacityPct}
-        lyricsData={lyricsData}
-        activeLyricIdx={activeLyricIdx}
         activeBubbles={activeBubbles}
-        playerScale={playerScale}
         scrubRowRef={scrubRowRef}
         buttonsRowRef={buttonsRowRef}
         scrubOffsetLeftPx={scrubOffsetLeftPx}
@@ -2019,6 +2015,21 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         playerTheme={playerTheme}
       />
       </div>
+      {/* Always-opaque Top-Anchored Lyrics Overlay — stays visible during idle fade & desktop screensaver */}
+      <PlayerLyricsOverlay
+        hidden={hidden}
+        isVideoTrack={isVideoTrack}
+        lyricsKaraokeEnabled={lyricsKaraokeEnabled}
+        karaokeModeActive={dspState.vocal_mode === 'vocal_remover' && lyricsKaraokeEnabled}
+        suppressLyrics={Boolean(trackPropsState.suppress_lyrics)}
+        lyricsData={lyricsData}
+        activeLyricIdx={activeLyricIdx}
+        playerScale={playerScale}
+        videoTheatreExpanded={videoTheatreExpanded}
+        hasUpNext={Boolean(hasUpNext && snap?.up_next)}
+        isForegroundFaded={isForegroundFaded}
+        isDesktopScreensaver={isDesktopScreensaver}
+      />
       </main>
 
       {/* Focused Playing Track & Queue SELECT Context Menu */}

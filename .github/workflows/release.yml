@@ -1,0 +1,188 @@
+name: Release Artifacts
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional existing release tag (e.g. v1.3.0-alpha.3) to attach/replace Windows MSVC artifacts"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  windows-portable:
+    name: Windows Portable MSVC (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install UI dependencies
+        run: npm ci
+
+      - name: Build production React UI
+        run: npm run build:ui
+
+      - name: Prepare embedded service credentials (optional)
+        shell: pwsh
+        env:
+          DIRECT_APPLE_TOKEN: ${{ secrets.SIMP_EMBEDDED_APPLE_DEV_TOKEN }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_KEY_ID: ${{ secrets.APPLE_KEY_ID }}
+          APPLE_PRIVATE_KEY_P8: ${{ secrets.APPLE_PRIVATE_KEY_P8 }}
+          SOUNDCLOUD_CLIENT_ID: ${{ secrets.SOUNDCLOUD_CLIENT_ID }}
+        run: |
+          if ($env:DIRECT_APPLE_TOKEN) {
+            "SIMP_EMBEDDED_APPLE_DEV_TOKEN=$($env:DIRECT_APPLE_TOKEN)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } elseif ($env:APPLE_TEAM_ID -and $env:APPLE_KEY_ID -and $env:APPLE_PRIVATE_KEY_P8) {
+            $p8Path = Join-Path $env:RUNNER_TEMP "AuthKey.p8"
+            [System.IO.File]::WriteAllText($p8Path, $env:APPLE_PRIVATE_KEY_P8.Replace("`r`n", "`n"))
+            $openssl = (Get-Command openssl -ErrorAction SilentlyContinue)?.Source
+            if (-not $openssl -and (Test-Path "C:\Program Files\Git\usr\bin\openssl.exe")) {
+              $openssl = "C:\Program Files\Git\usr\bin\openssl.exe"
+            }
+            if (-not $openssl) {
+              throw "OpenSSL binary not found for ES256 developer token signing"
+            }
+            $env:P8_PATH = $p8Path
+            $env:OPENSSL_BIN = $openssl
+            $jwt = python -c 'import base64, json, os, subprocess, time; now=int(time.time()); exp=now+86400*150; b64=lambda b: base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii"); hdr=b64(json.dumps({"alg":"ES256","kid":os.environ["APPLE_KEY_ID"],"typ":"JWT"},separators=(",",":")).encode()); pld=b64(json.dumps({"iss":os.environ["APPLE_TEAM_ID"],"iat":now,"exp":exp},separators=(",",":")).encode()); msg=f"{hdr}.{pld}"; der=subprocess.run([os.environ["OPENSSL_BIN"],"dgst","-sha256","-sign",os.environ["P8_PATH"]],input=msg.encode("ascii"),capture_output=True,check=True).stdout; pos=2 if (der[1]&0x80)==0 else 2+(der[1]&0x7F); ri=lambda i: (der[i+2:i+2+der[i+1]][-32:].rjust(32,b"\x00"), i+2+der[i+1]); r,pos=ri(pos); s,_=ri(pos); print(f"{msg}.{b64(r+s)}", end="")'
+            Remove-Item -Force -ErrorAction SilentlyContinue $p8Path
+            if ($LASTEXITCODE -ne 0 -or -not $jwt) {
+              throw "Failed to mint ES256 Apple Developer Token"
+            }
+            Write-Host "::add-mask::$jwt"
+            "SIMP_EMBEDDED_APPLE_DEV_TOKEN=$jwt" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            Write-Warning "No Apple Music developer token secrets configured (APPLE_TEAM_ID / APPLE_KEY_ID / APPLE_PRIVATE_KEY_P8); building without embedded Apple Music token."
+          }
+
+          if ($env:SOUNDCLOUD_CLIENT_ID) {
+            "SIMP_EMBEDDED_SOUNDCLOUD_CLIENT_ID=$($env:SOUNDCLOUD_CLIENT_ID)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+      - name: Build native Windows MSVC binary (static WebView2Loader)
+        shell: pwsh
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "3"
+          CARGO_PROFILE_RELEASE_STRIP: "debuginfo"
+          CARGO_PROFILE_RELEASE_LTO: "thin"
+        run: |
+          cargo build --release -p imp --locked
+
+      - name: Stage Portable Windows ZIPs
+        shell: pwsh
+        run: |
+          $outDir = "dist\imp-windows-portable"
+          $zipPath = "dist\imp-windows-portable-x86_64.zip"
+          $legacyDir = "dist\simp-windows-portable"
+          $legacyZip = "dist\simp-windows-portable-x86_64.zip"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $outDir, $zipPath, $legacyDir, $legacyZip
+          New-Item -ItemType Directory -Force -Path "$outDir\ui", "$outDir\data\lib", "$outDir\data\bin" | Out-Null
+
+          $builtExe = "target\release\imp.exe"
+          if (-not (Test-Path $builtExe)) {
+            throw "Missing built executable at $builtExe"
+          }
+          Copy-Item $builtExe "$outDir\Imp.exe"
+          Copy-Item -Recurse -Force "ui\dist\*" "$outDir\ui\"
+
+          @'
+          Imp Portable Mode Marker
+          ========================
+          Keeping this file (portable.txt) next to Imp.exe tells Imp to store all
+          library databases (data\library.db), settings (data\settings.vdf), cached
+          cover art (data\art\), and chromeless window state (data\window-profile\)
+          self-contained inside this folder.
+
+          Delete portable.txt if you prefer Imp to store data in %LOCALAPPDATA%\imp.
+          '@ | Set-Content -Encoding UTF8 "$outDir\portable.txt"
+
+          @'
+          @echo off
+          echo Stopping Imp headless background audio service (Imp.exe)...
+          taskkill /F /IM Imp.exe >nul 2>&1
+          taskkill /F /IM simp.exe >nul 2>&1
+          echo Done.
+          '@ | Set-Content -Encoding ASCII "$outDir\Stop-IMP-Background-Audio.bat"
+
+          @'
+          ======================================================================
+           Imp (Interactive Media Player) — Windows Portable Edition (x86_64 MSVC)
+          ======================================================================
+
+          1. HOW TO LAUNCH
+             Double-click `Imp.exe`.
+             - Built natively with Microsoft MSVC (`x86_64-pc-windows-msvc`) and
+               statically linked WebView2Loader (no loose `WebView2Loader.dll`).
+             - Starts the ultra-lightweight headless Rust audio daemon (`Imp.exe --daemon`)
+               in the background (native Windows WASAPI audio).
+             - Places the Imp Portal Icon in the Windows System Tray (Notification Area).
+             - Opens the chromeless Imp Console window via Embedded Edge WebView2
+               (with automatic fallback to Microsoft Edge / Brave / Chrome `--app` if
+               WebView2 Runtime is unavailable or `IMP_USE_EXTERNAL_BROWSER=1` is set).
+
+          2. HEADLESS BACKGROUND PLAYBACK & SYSTEM TRAY
+             - Closing the Imp window keeps your music playing in the background with
+               zero taskbar clutter.
+             - Left-click the Imp System Tray icon in the bottom-right Notification Area
+               to re-open the Imp Console window at any time.
+             - Middle-click the System Tray icon to toggle Play / Pause.
+             - Right-click the System Tray icon for Now Playing status, Play/Pause,
+               Next, Previous, Open Imp Console, or Quit Imp.
+             - Hardware keyboard Media Keys (Play/Pause, Next, Previous) and the
+               Windows 10/11 Volume Flyout work automatically while in-game.
+
+          3. PORTABLE MODE (`data\` FOLDER)
+             - Because `portable.txt` is present next to `Imp.exe`, all settings,
+               playlists, SQLite library metadata, and Apple Music tokens are stored
+               inside the local `data\` folder.
+
+          4. IN-PLACE SELF-UPDATE
+             - Open Settings -> Updates inside Imp (or run `Imp.exe update` from
+               PowerShell / Command Prompt) to check GitHub and self-update in-place.
+
+          5. OPTICAL DISC DRIVES (AUDIO CD & DVD-VIDEO)
+             - Audio CDs (`CD-DA`) are read directly from any Windows optical drive.
+             - For encrypted DVD-Video discs, install VLC (64-bit) or place
+               `libdvdcss-2.dll` in `data\lib\` and `ffmpeg.exe` in `data\bin\`.
+          '@ | Set-Content -Encoding UTF8 "$outDir\README-WINDOWS.txt"
+
+          Copy-Item -Recurse -Force $outDir $legacyDir
+          Move-Item -Force "$legacyDir\Imp.exe" "$legacyDir\simp.exe"
+
+          Push-Location dist
+          python -m zipfile -c "imp-windows-portable-x86_64.zip" "imp-windows-portable"
+          python -m zipfile -c "simp-windows-portable-x86_64.zip" "simp-windows-portable"
+          Pop-Location
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $legacyDir
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imp-windows-portable-x86_64.zip
+          path: dist/imp-windows-portable-x86_64.zip
+
+      - name: Attach Windows Portable ZIPs to GitHub Release (on tag push or manual target tag)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          prerelease: ${{ contains(inputs.release_tag || github.ref_name, '-') }}
+          make_latest: ${{ contains(inputs.release_tag || github.ref_name, '-') && 'false' || 'true' }}
+          files: |
+            dist/imp-windows-portable-x86_64.zip
+            dist/simp-windows-portable-x86_64.zip
