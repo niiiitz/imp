@@ -35,6 +35,7 @@ export interface PlayerVideoStageProps {
   hudVisible: boolean;
   lastTimeReportMsRef: React.RefObject<number>;
   pendingResumeTimeSecRef: React.RefObject<number>;
+  videoSyncGuardUntilRef: React.MutableRefObject<number>;
   videoQualities: VideoQualityVariant[];
   selectedQualityIdx: number;
   setSelectedQualityIdx: React.Dispatch<React.SetStateAction<number>>;
@@ -73,6 +74,7 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
   hudVisible,
   lastTimeReportMsRef,
   pendingResumeTimeSecRef,
+  videoSyncGuardUntilRef,
   videoQualities,
   selectedQualityIdx,
   setSelectedQualityIdx,
@@ -92,6 +94,13 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
   effectiveScale,
   hasUpNext,
 }) => {
+  const isPlayingRef = React.useRef(isPlaying);
+  const isVideoTrackRef = React.useRef(isVideoTrack);
+  const activeStreamUrlRef = React.useRef(activeStreamUrl);
+  isPlayingRef.current = isPlaying;
+  isVideoTrackRef.current = isVideoTrack;
+  activeStreamUrlRef.current = activeStreamUrl;
+
   return (
     <>
     {/* Top-Left Anchor: Track Title/Metadata + Left-Aligned Artwork Directly Beneath It (Mirror to NEXT) */}
@@ -327,13 +336,18 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
                   autoPlay={isPlaying}
                   playsInline
                   onLoadedMetadata={(e) => {
+                    if (!isVideoTrackRef.current || !activeStreamUrlRef.current) return;
                     const vid = e.currentTarget;
                     setVideoErrorMsg(null);
                     if (pendingResumeTimeSecRef.current > 0) {
                       vid.currentTime = pendingResumeTimeSecRef.current;
                       pendingResumeTimeSecRef.current = 0;
                     }
-                    if (isPlaying && vid.paused) {
+                    if (isPlayingRef.current && vid.paused) {
+                      videoSyncGuardUntilRef.current = Math.max(
+                        videoSyncGuardUntilRef.current,
+                        performance.now() + 450
+                      );
                       vid.play().catch(() => {});
                     }
                     const rawDur =
@@ -345,23 +359,44 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
                       'time_update',
                       posMs,
                       undefined,
-                      rawDur > 0 ? rawDur : undefined
+                      rawDur > 0 ? rawDur : undefined,
+                      'ui_video'
                     );
                   }}
                   onPlay={(e) => {
+                    if (
+                      !isVideoTrackRef.current ||
+                      !activeStreamUrlRef.current ||
+                      isPlayingRef.current ||
+                      performance.now() < videoSyncGuardUntilRef.current
+                    ) {
+                      return;
+                    }
                     const posMs = Math.round(
                       (dvdSeekOffsetSec + e.currentTarget.currentTime) * 1000
                     );
-                    defaultSimpClient.reportAppleWorkerEvent('playing', posMs);
+                    defaultSimpClient.reportAppleWorkerEvent('playing', posMs, null, null, 'ui_video');
                   }}
                   onPause={(e) => {
-                    if (e.currentTarget.ended) return;
+                    const vid = e.currentTarget;
+                    if (
+                      !isVideoTrackRef.current ||
+                      !activeStreamUrlRef.current ||
+                      !isPlayingRef.current ||
+                      performance.now() < videoSyncGuardUntilRef.current ||
+                      vid.ended ||
+                      !vid.isConnected ||
+                      vid.readyState < 2
+                    ) {
+                      return;
+                    }
                     const posMs = Math.round(
-                      (dvdSeekOffsetSec + e.currentTarget.currentTime) * 1000
+                      (dvdSeekOffsetSec + vid.currentTime) * 1000
                     );
-                    defaultSimpClient.reportAppleWorkerEvent('paused', posMs);
+                    defaultSimpClient.reportAppleWorkerEvent('paused', posMs, null, null, 'ui_video');
                   }}
                   onTimeUpdate={(e) => {
+                    if (!isVideoTrackRef.current || !activeStreamUrlRef.current) return;
                     const now = performance.now();
                     if (now - lastTimeReportMsRef.current < 400) return;
                     lastTimeReportMsRef.current = now;
@@ -375,10 +410,12 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
                       'time_update',
                       posMs,
                       undefined,
-                      rawDur
+                      rawDur,
+                      'ui_video'
                     );
                   }}
                   onEnded={(e) => {
+                    if (!isVideoTrackRef.current || !activeStreamUrlRef.current) return;
                     const posMs = Math.round(
                       (dvdSeekOffsetSec + e.currentTarget.currentTime) * 1000
                     );
@@ -394,7 +431,7 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
                         document.exitFullscreen().catch(() => {});
                       }
                     }
-                    defaultSimpClient.reportAppleWorkerEvent('ended', posMs);
+                    defaultSimpClient.reportAppleWorkerEvent('ended', posMs, null, null, 'ui_video');
                   }}
                   onError={() => {
                     // Automatically try the next quality variant (e.g. falling back to Compatibility MP4 ffmpeg)

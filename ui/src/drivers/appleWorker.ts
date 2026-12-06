@@ -21,9 +21,12 @@ export function useAppleMusicWorker(): void {
   const lastEndedSeqRef = useRef(-1);
   const lastLoadedUriRef = useRef<string | null>(null);
   const lastLoadedPosMsRef = useRef<number>(0);
+  const suppressPauseReportUntilRef = useRef<number>(0);
 
   useEffect(() => {
     let cancelled = false;
+    const isAppleEngineActive = () =>
+      defaultSimpClient.getState().active_engine === 'apple_music';
     const isDedicatedWorker =
       typeof window !== 'undefined' &&
       (new URLSearchParams(window.location.search).get('worker') === 'apple' ||
@@ -79,7 +82,8 @@ export function useAppleMusicWorker(): void {
           stateName,
           posMs,
           mapped,
-          mapped?.duration_ms || durMs || null
+          mapped?.duration_ms || durMs || null,
+          'apple_worker'
         );
       };
 
@@ -89,6 +93,10 @@ export function useAppleMusicWorker(): void {
 
         if (st === States.playing) {
           isLoadingRef.current = false;
+          if (!isAppleEngineActive()) {
+            mk.pause().catch(() => {});
+            return;
+          }
           syncDspNow();
           reportCurrentItemIfAny('playing');
           return;
@@ -101,25 +109,49 @@ export function useAppleMusicWorker(): void {
 
         if (st === States.paused) {
           workerDsp.reportPausedOrInactive();
-          defaultSimpClient.reportAppleWorkerEvent('paused', posMs, null, durMs);
+          if (
+            isAppleEngineActive() &&
+            performance.now() >= suppressPauseReportUntilRef.current
+          ) {
+            defaultSimpClient.reportAppleWorkerEvent(
+              'paused',
+              posMs,
+              null,
+              durMs,
+              'apple_worker'
+            );
+          }
         } else if (st === States.completed || st === States.ended) {
+          if (!isAppleEngineActive()) return;
           workerDsp.reportPausedOrInactive();
           // Deduplicate `completed` (10) followed by `ended` (6) for the same track load
           if (lastEndedSeqRef.current !== loadSeqRef.current) {
             lastEndedSeqRef.current = loadSeqRef.current;
-            defaultSimpClient.reportAppleWorkerEvent('ended', posMs, null, durMs);
+            defaultSimpClient.reportAppleWorkerEvent(
+              'ended',
+              posMs,
+              null,
+              durMs,
+              'apple_worker'
+            );
           }
         }
       });
 
       mk.addEventListener(Events.playbackTimeDidChange, () => {
-        if (isLoadingRef.current) return;
+        if (isLoadingRef.current || !isAppleEngineActive()) return;
         const { posMs, durMs } = readPrecisePlaybackMs();
-        defaultSimpClient.reportAppleWorkerEvent('time_update', posMs, null, durMs);
+        defaultSimpClient.reportAppleWorkerEvent(
+          'time_update',
+          posMs,
+          null,
+          durMs,
+          'apple_worker'
+        );
       });
 
       mk.addEventListener(Events.nowPlayingItemDidChange, () => {
-        if (isLoadingRef.current) return;
+        if (isLoadingRef.current || !isAppleEngineActive()) return;
         if (mk.nowPlayingItem) {
           reportCurrentItemIfAny('playing');
         }
@@ -246,7 +278,7 @@ export function useAppleMusicWorker(): void {
           const mk = await ensureMusicKitConfigured(cfg.developer_token, cfg.music_user_token);
           mkRef.current = mk;
           bindMusicKitEvents(mk);
-          defaultSimpClient.reportAppleWorkerEvent('worker_ready', 0, null, null);
+          defaultSimpClient.reportAppleWorkerEvent('worker_ready', 0, null, null, 'apple_worker');
           return mk;
         } finally {
           configuringPromiseRef.current = null;
@@ -299,6 +331,7 @@ export function useAppleMusicWorker(): void {
         switch (cmd.action) {
           case 'load_and_play': {
             if (!cmd.uri) return;
+            suppressPauseReportUntilRef.current = 0;
             lastLoadedUriRef.current = cmd.uri;
             lastLoadedPosMsRef.current = cmd.position_ms || 0;
             const mySeq = ++loadSeqRef.current;
@@ -313,6 +346,11 @@ export function useAppleMusicWorker(): void {
                 startPlaying: true,
               });
               if (mySeq !== loadSeqRef.current) return;
+              if (!isAppleEngineActive()) {
+                isLoadingRef.current = false;
+                await mk.pause().catch(() => {});
+                return;
+              }
               if (mk.playbackState !== States?.playing) {
                 await mk.play().catch(() => {});
               }
@@ -321,7 +359,13 @@ export function useAppleMusicWorker(): void {
               if (item) {
                 const mapped = mapAppleItemToTrack(item);
                 if (mapped) {
-                  defaultSimpClient.reportAppleWorkerEvent('playing', 0, mapped, mapped.duration_ms);
+                  defaultSimpClient.reportAppleWorkerEvent(
+                    'playing',
+                    0,
+                    mapped,
+                    mapped.duration_ms,
+                    'apple_worker'
+                  );
                 }
               }
               break;
@@ -373,7 +417,8 @@ export function useAppleMusicWorker(): void {
                       'paused',
                       cmd.position_ms || 0,
                       null,
-                      null
+                      null,
+                      'apple_worker'
                     );
                     return;
                   }
@@ -407,7 +452,8 @@ export function useAppleMusicWorker(): void {
                   'paused',
                   cmd.position_ms || 0,
                   null,
-                  null
+                  null,
+                  'apple_worker'
                 );
                 break;
               }
@@ -429,13 +475,19 @@ export function useAppleMusicWorker(): void {
                     'paused',
                     cmd.position_ms || 0,
                     null,
-                    null
+                    null,
+                    'apple_worker'
                   );
                 }
               });
             }
 
             if (mySeq !== loadSeqRef.current) return;
+            if (!isAppleEngineActive()) {
+              isLoadingRef.current = false;
+              await mk.pause().catch(() => {});
+              return;
+            }
 
             const audioEl = document.getElementById('apple-music-player') as HTMLAudioElement | null;
             if (audioEl) {
@@ -467,7 +519,8 @@ export function useAppleMusicWorker(): void {
                   'playing',
                   livePosMs,
                   mapped,
-                  mapped.duration_ms
+                  mapped.duration_ms,
+                  'apple_worker'
                 );
               }
             }
@@ -502,10 +555,12 @@ export function useAppleMusicWorker(): void {
             break;
           }
           case 'pause':
+            suppressPauseReportUntilRef.current = performance.now() + 1000;
             workerDsp.reportPausedOrInactive();
             await mk.pause();
             break;
           case 'seek':
+            if (!isAppleEngineActive()) break;
             if (cmd.position_ms != null) {
               await mk.seekToTime(cmd.position_ms / 1000);
             }

@@ -322,6 +322,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
   const hudTimerRef = useRef<number | null>(null);
   const lastTimeReportMsRef = useRef<number>(0);
   const pendingResumeTimeSecRef = useRef<number>(0);
+  const videoSyncGuardUntilRef = useRef<number>(0);
 
   const [videoQualities, setVideoQualities] = useState<VideoQualityVariant[]>([]);
   const [selectedQualityIdx, setSelectedQualityIdx] = useState<number>(0);
@@ -703,6 +704,20 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     return activeQuality.stream_url;
   }, [activeQuality, track?.uri, dvdSeekOffsetSec]);
 
+  // Suppress WebKit/DOM play/pause echo during video source transitions or unmounts
+  useEffect(() => {
+    videoSyncGuardUntilRef.current = Math.max(
+      videoSyncGuardUntilRef.current,
+      performance.now() + 600
+    );
+    return () => {
+      videoSyncGuardUntilRef.current = Math.max(
+        videoSyncGuardUntilRef.current,
+        performance.now() + 600
+      );
+    };
+  }, [track?.uri, activeStreamUrl, isVideoTrack]);
+
   // Sync `isPlaying` and `snap.volume` from Orchestrator to `<video>`
   useEffect(() => {
     const vid = videoRef.current;
@@ -712,10 +727,18 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
     }
     if (isPlaying) {
       if (vid.paused) {
+        videoSyncGuardUntilRef.current = Math.max(
+          videoSyncGuardUntilRef.current,
+          performance.now() + 450
+        );
         vid.play().catch(() => {});
       }
     } else {
       if (!vid.paused) {
+        videoSyncGuardUntilRef.current = Math.max(
+          videoSyncGuardUntilRef.current,
+          performance.now() + 450
+        );
         vid.pause();
       }
     }
@@ -1968,6 +1991,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({
         hudVisible={hudVisible}
         lastTimeReportMsRef={lastTimeReportMsRef}
         pendingResumeTimeSecRef={pendingResumeTimeSecRef}
+        videoSyncGuardUntilRef={videoSyncGuardUntilRef}
         videoQualities={videoQualities}
         selectedQualityIdx={selectedQualityIdx}
         setSelectedQualityIdx={setSelectedQualityIdx}

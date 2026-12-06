@@ -86,6 +86,8 @@ pub enum AudioCommand {
         track: Option<TrackMetadata>,
         position_ms: u32,
         duration_ms: Option<u32>,
+        #[serde(default)]
+        source: Option<String>,
     },
     RefreshTrackArtwork {
         uri: String,
@@ -183,6 +185,8 @@ pub enum ClientEnvelope {
         position_ms: u32,
         #[serde(default)]
         duration_ms: Option<u32>,
+        #[serde(default)]
+        source: Option<String>,
     },
 }
 

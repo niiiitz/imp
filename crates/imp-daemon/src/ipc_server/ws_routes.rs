@@ -111,12 +111,14 @@ async fn handle_ws_client(socket: WebSocket, state: DaemonIpcState) {
                         track,
                         position_ms,
                         duration_ms,
+                        source,
                     } => {
                         let _ = state.cmd_tx.send(AudioCommand::AppleWorkerReport {
                             state: worker_state,
                             track,
                             position_ms,
                             duration_ms,
+                            source,
                         });
                     }
                 }

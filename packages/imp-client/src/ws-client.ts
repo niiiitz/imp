@@ -390,7 +390,8 @@ export class SimpDaemonClient {
     state: 'playing' | 'paused' | 'ended' | 'time_update' | 'authorized' | 'worker_ready',
     position_ms: number,
     track?: TrackMetadata | null,
-    duration_ms?: number | null
+    duration_ms?: number | null,
+    source?: 'apple_worker' | 'ui_video'
   ): void => {
     this.sendOrQueue(
       JSON.stringify({
@@ -399,6 +400,7 @@ export class SimpDaemonClient {
         position_ms: Math.max(0, Math.round(position_ms)),
         ...(track ? { track } : { track: null }),
         ...(duration_ms != null ? { duration_ms: Math.round(duration_ms) } : {}),
+        ...(source ? { source } : {}),
       })
     );
   };

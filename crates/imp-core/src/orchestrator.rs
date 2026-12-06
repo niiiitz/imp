@@ -28,6 +28,14 @@ pub fn is_ui_video_track_uri(uri: &str) -> bool {
         || uri.starts_with("dvd://")
 }
 
+/// Returns `true` if `track` is rendered by the `<video>` element in `PlayerView.tsx`.
+pub(crate) fn is_ui_video_track(track: &TrackMetadata) -> bool {
+    is_ui_video_track_uri(&track.uri)
+        || track.source == "ia_video"
+        || track.source == "local_video"
+        || track.source == "dvd"
+}
+
 pub struct OrchestratorSnapshot {
     pub active_engine: ActiveEngine,
     pub is_playing: bool,
@@ -1086,21 +1094,33 @@ impl AudioOrchestrator {
                 track,
                 position_ms,
                 duration_ms,
+                source,
             } => {
-                let is_worker_or_video_active = {
+                let (active_engine, is_ui_video) = {
                     let st = self.state.lock().unwrap();
-                    st.active_engine == ActiveEngine::AppleMusic
-                        || st
-                            .current_track
-                            .as_ref()
-                            .map(|t| is_ui_video_track_uri(&t.uri))
-                            .unwrap_or(false)
+                    let ui_vid = st
+                        .current_track
+                        .as_ref()
+                        .map(is_ui_video_track)
+                        .unwrap_or(false);
+                    (st.active_engine, ui_vid)
                 };
-                if !is_worker_or_video_active && state != "authorized" {
+                if !should_accept_worker_event(
+                    active_engine,
+                    is_ui_video,
+                    source.as_deref(),
+                    &state,
+                ) {
                     return;
                 }
 
-                if let Some(meta) = track {
+                let track_meta = if active_engine == ActiveEngine::AppleMusic {
+                    track
+                } else {
+                    None
+                };
+
+                if let Some(meta) = track_meta {
                     enum AppleReportAction {
                         UpdateStationTrack {
                             emit_meta: TrackMetadata,
@@ -1800,11 +1820,7 @@ impl AudioOrchestrator {
             crate::sinks::apple_api::remember_track_metadata_hint(&track);
         }
 
-        let target_engine = if is_ui_video_track_uri(&track.uri)
-            || track.source == "ia_video"
-            || track.source == "local_video"
-            || track.source == "dvd"
-        {
+        let target_engine = if is_ui_video_track(&track) {
             ActiveEngine::None
         } else if self.apple_sink.supports_uri(&track.uri) {
             self.apple_sink.engine_kind()
@@ -2293,6 +2309,22 @@ pub(crate) fn should_start_apple_audio_tap(active_engine: ActiveEngine) -> bool 
     active_engine == ActiveEngine::AppleMusic
 }
 
+pub(crate) fn should_accept_worker_event(
+    active_engine: ActiveEngine,
+    is_ui_video: bool,
+    source: Option<&str>,
+    state: &str,
+) -> bool {
+    match source {
+        Some("ui_video") => active_engine == ActiveEngine::None && is_ui_video,
+        _ => {
+            state == "authorized"
+                || state == "worker_ready"
+                || active_engine == ActiveEngine::AppleMusic
+        }
+    }
+}
+
 /// Builds a live `ServerEnvelope::StateSnapshot` for immediate 1-frame WebSocket UI hydration.
 pub fn build_state_snapshot(
     state: &Arc<Mutex<OrchestratorSnapshot>>,
@@ -2337,7 +2369,7 @@ pub fn build_state_snapshot(
 
 #[cfg(test)]
 mod tests {
-    use super::should_start_apple_audio_tap;
+    use super::{should_accept_worker_event, should_start_apple_audio_tap};
     use imp_protocol::ActiveEngine;
 
     #[test]
@@ -2347,6 +2379,101 @@ mod tests {
         assert!(!should_start_apple_audio_tap(ActiveEngine::Local));
         assert!(!should_start_apple_audio_tap(ActiveEngine::SoundCloud));
         assert!(!should_start_apple_audio_tap(ActiveEngine::InternetArchive));
+    }
+
+    #[test]
+    fn test_worker_event_routing_isolates_apple_worker_and_ui_video() {
+        // Outgoing apple_worker paused/ended/playing events must never affect active video or other engines.
+        assert!(!should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("apple_worker"),
+            "paused"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("apple_worker"),
+            "playing"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::Local,
+            false,
+            Some("apple_worker"),
+            "paused"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            None,
+            "paused"
+        ));
+
+        // Apple worker lifecycle and playback events succeed when AppleMusic is active (or auth/ready).
+        assert!(should_accept_worker_event(
+            ActiveEngine::AppleMusic,
+            false,
+            Some("apple_worker"),
+            "playing"
+        ));
+        assert!(should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("apple_worker"),
+            "authorized"
+        ));
+        assert!(should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("apple_worker"),
+            "worker_ready"
+        ));
+
+        // Unmounting/late ui_video events must never flip AppleMusic, Local, or SoundCloud music playback.
+        assert!(!should_accept_worker_event(
+            ActiveEngine::AppleMusic,
+            false,
+            Some("ui_video"),
+            "paused"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::Local,
+            false,
+            Some("ui_video"),
+            "ended"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::SoundCloud,
+            false,
+            Some("ui_video"),
+            "playing"
+        ));
+        assert!(!should_accept_worker_event(
+            ActiveEngine::None,
+            false,
+            Some("ui_video"),
+            "playing"
+        ));
+
+        // Active ui_video events succeed only when ActiveEngine::None with a video track loaded.
+        assert!(should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("ui_video"),
+            "playing"
+        ));
+        assert!(should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("ui_video"),
+            "paused"
+        ));
+        assert!(should_accept_worker_event(
+            ActiveEngine::None,
+            true,
+            Some("ui_video"),
+            "ended"
+        ));
     }
 }
 
