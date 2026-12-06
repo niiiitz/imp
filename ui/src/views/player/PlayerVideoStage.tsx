@@ -333,13 +333,16 @@ export const PlayerVideoStage: React.FC<PlayerVideoStageProps> = ({
                       vid.currentTime = pendingResumeTimeSecRef.current;
                       pendingResumeTimeSecRef.current = 0;
                     }
+                    if (isPlaying && vid.paused) {
+                      vid.play().catch(() => {});
+                    }
                     const rawDur =
                       Number.isFinite(vid.duration) && vid.duration > 0
                         ? Math.round(vid.duration * 1000)
                         : track?.duration_ms || 0;
                     const posMs = Math.round((dvdSeekOffsetSec + vid.currentTime) * 1000);
                     defaultSimpClient.reportAppleWorkerEvent(
-                      vid.paused ? 'paused' : 'playing',
+                      'time_update',
                       posMs,
                       undefined,
                       rawDur > 0 ? rawDur : undefined

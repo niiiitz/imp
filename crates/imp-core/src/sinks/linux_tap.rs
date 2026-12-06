@@ -23,6 +23,12 @@ use tokio::sync::broadcast;
 
 pub const LINUX_APPLE_TAP_SINK_NAME: &str = "imp_apple_tap";
 
+/// Returns `true` when `sink_name` refers to IMP's transient virtual tap null sink.
+#[allow(dead_code)]
+pub(crate) fn is_imp_apple_tap_sink_name(sink_name: &str) -> bool {
+    sink_name.trim() == LINUX_APPLE_TAP_SINK_NAME
+}
+
 /// Returns `true` when `pactl list short sinks` already includes `imp_apple_tap`.
 #[allow(dead_code)]
 pub(crate) fn pactl_sinks_contains_imp_tap(list_short_output: &str) -> bool {
@@ -73,10 +79,54 @@ fn null_sink_module_slot() -> &'static Mutex<Option<u32>> {
     LINUX_NULL_SINK_MODULE_ID.get_or_init(|| Mutex::new(None))
 }
 
+#[cfg(target_os = "linux")]
+fn get_default_pulse_sink() -> Option<String> {
+    let mut cmd = Command::new("pactl");
+    cmd.arg("get-default-sink")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    crate::sinks::apple::apply_pipewire_env(&mut cmd);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn set_default_pulse_sink(sink_name: &str) {
+    let mut cmd = Command::new("pactl");
+    cmd.args(["set-default-sink", sink_name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::sinks::apple::apply_pipewire_env(&mut cmd);
+    let _ = cmd.status();
+}
+
+#[cfg(target_os = "linux")]
+fn restore_default_sink_if_hijacked(prev_default: Option<&str>) {
+    if get_default_pulse_sink()
+        .as_deref()
+        .map(is_imp_apple_tap_sink_name)
+        .unwrap_or(false)
+    {
+        if let Some(real_sink) = prev_default {
+            set_default_pulse_sink(real_sink);
+        }
+    }
+}
+
 /// Ensures the transient silent PulseAudio/PipeWire null sink (`imp_apple_tap`) exists so the
 /// Linux headless Apple Music browser worker never writes dry audio straight to hardware speakers.
 #[cfg(target_os = "linux")]
 pub fn ensure_linux_apple_null_sink() -> bool {
+    let prev_default = get_default_pulse_sink().filter(|s| !is_imp_apple_tap_sink_name(s));
+
     let mut list_cmd = Command::new("pactl");
     list_cmd
         .args(["list", "short", "sinks"])
@@ -87,6 +137,7 @@ pub fn ensure_linux_apple_null_sink() -> bool {
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
             if pactl_sinks_contains_imp_tap(&stdout) {
+                restore_default_sink_if_hijacked(prev_default.as_deref());
                 return true;
             }
         }
@@ -98,7 +149,7 @@ pub fn ensure_linux_apple_null_sink() -> bool {
             "load-module",
             "module-null-sink",
             &format!("sink_name={LINUX_APPLE_TAP_SINK_NAME}"),
-            "sink_properties=device.description=IMP_Apple_Tap",
+            "sink_properties=device.description=IMP_Apple_Tap priority.session=0 priority.driver=0",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -112,6 +163,7 @@ pub fn ensure_linux_apple_null_sink() -> bool {
                     *guard = Some(mod_id);
                 }
             }
+            restore_default_sink_if_hijacked(prev_default.as_deref());
             true
         }
         _ => false,
@@ -227,6 +279,25 @@ impl LinuxPulseAudioTap {
                     reset_global_tap_status();
                     return;
                 };
+
+                if get_default_pulse_sink()
+                    .as_deref()
+                    .map(is_imp_apple_tap_sink_name)
+                    .unwrap_or(false)
+                {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    set_global_tap_status(AudioTapStatusSnapshot {
+                        platform: "linux".to_string(),
+                        mode: "linux_dry_default_sink_loop_guard".to_string(),
+                        dsp_active: false,
+                        spectrum_active: false,
+                        worker_sink_label: Some(LINUX_APPLE_TAP_SINK_NAME.to_string()),
+                        detail: "Default Pulse/PipeWire sink is imp_apple_tap; refusing TapDspOutput to avoid feedback loop."
+                            .to_string(),
+                    });
+                    return;
+                }
 
                 let ring = Arc::new(StereoTapRingBuffer::new());
                 let tap_buffer = Arc::new(AudioTapBuffer::new());
@@ -392,5 +463,14 @@ mod tests {
 
         let silent = vec![0u8; 32];
         assert!(!push_interleaved_f32le_stereo_chunk(&silent, &ring, &tap_buf, true));
+    }
+
+    #[test]
+    fn test_is_imp_apple_tap_sink_name() {
+        assert!(is_imp_apple_tap_sink_name("imp_apple_tap"));
+        assert!(is_imp_apple_tap_sink_name("  imp_apple_tap\n"));
+        assert!(!is_imp_apple_tap_sink_name(
+            "alsa_output.pci-0000_03_00.1.hdmi-stereo"
+        ));
     }
 }

@@ -1241,10 +1241,14 @@ impl AudioOrchestrator {
                     }
                 }
 
+                let is_apple_engine =
+                    should_start_apple_audio_tap(self.state.lock().unwrap().active_engine);
                 match state.as_str() {
                     "playing" => {
-                        self.apple_sink.worker_playing_ack = true;
-                        self.apple_sink.ensure_macos_tap_started(&self.broadcast_tx);
+                        if is_apple_engine {
+                            self.apple_sink.worker_playing_ack = true;
+                            self.apple_sink.ensure_macos_tap_started(&self.broadcast_tx);
+                        }
                         self.set_playing_state(true, position_ms);
                     }
                     "paused" => {
@@ -1825,6 +1829,9 @@ impl AudioOrchestrator {
                 prev_sink.suspend_sink(broadcast_tx);
             }
         }
+        if target_engine == ActiveEngine::None {
+            self.apple_sink.stop_os_audio_tap();
+        }
 
         // If the track URI is a library song (`applemusic:song:i.xxxx`) and we are using the browser
         // worker fallback, pre-resolve its canonical catalog ID. (In Native Rust Widevine CDM mode,
@@ -2282,6 +2289,10 @@ impl AudioOrchestrator {
     }
 }
 
+pub(crate) fn should_start_apple_audio_tap(active_engine: ActiveEngine) -> bool {
+    active_engine == ActiveEngine::AppleMusic
+}
+
 /// Builds a live `ServerEnvelope::StateSnapshot` for immediate 1-frame WebSocket UI hydration.
 pub fn build_state_snapshot(
     state: &Arc<Mutex<OrchestratorSnapshot>>,
@@ -2321,6 +2332,21 @@ pub fn build_state_snapshot(
         internet_archive_authenticated: st.internet_archive_authenticated,
         brightness_pct: st.brightness_pct,
         daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_start_apple_audio_tap;
+    use imp_protocol::ActiveEngine;
+
+    #[test]
+    fn test_apple_audio_tap_only_starts_for_apple_music_engine() {
+        assert!(should_start_apple_audio_tap(ActiveEngine::AppleMusic));
+        assert!(!should_start_apple_audio_tap(ActiveEngine::None));
+        assert!(!should_start_apple_audio_tap(ActiveEngine::Local));
+        assert!(!should_start_apple_audio_tap(ActiveEngine::SoundCloud));
+        assert!(!should_start_apple_audio_tap(ActiveEngine::InternetArchive));
     }
 }
 

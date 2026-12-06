@@ -139,7 +139,7 @@ impl AppleMusicSink {
         }
     }
 
-    fn stop_os_audio_tap(&self) {
+    pub fn stop_os_audio_tap(&self) {
         #[cfg(target_os = "macos")]
         self.macos_tap.stop();
         #[cfg(target_os = "linux")]
