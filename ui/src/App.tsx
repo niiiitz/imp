@@ -917,6 +917,73 @@ const ConsoleMainApp: React.FC = () => {
     return unsub;
   }, []);
 
+  // 1a. Keep WebView `navigator.mediaSession` synced with Imp's active track/video so macOS
+  // WKWebView (including `<video>` playback and MusicKit JS) routes media keys to Imp instead of Music.app.
+  const currentTrackArtistsKey = snap?.current_track?.artists?.join(', ') || '';
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    const setHandler = (
+      action: MediaSessionAction,
+      handler: MediaSessionActionHandler | null
+    ) => {
+      try {
+        ms.setActionHandler(action, handler);
+      } catch {
+        // Ignore unsupported actions
+      }
+    };
+
+    setHandler('play', () => defaultSimpClient.play());
+    setHandler('pause', () => defaultSimpClient.pause());
+    setHandler('nexttrack', () => defaultSimpClient.next());
+    setHandler('previoustrack', () => defaultSimpClient.previous());
+    setHandler('seekbackward', (details) =>
+      defaultSimpClient.seekRelative(-Math.round((details.seekOffset ?? 10) * 1000))
+    );
+    setHandler('seekforward', (details) =>
+      defaultSimpClient.seekRelative(Math.round((details.seekOffset ?? 10) * 1000))
+    );
+    setHandler('seekto', (details) => {
+      if (typeof details.seekTime === 'number' && Number.isFinite(details.seekTime)) {
+        defaultSimpClient.seek(Math.max(0, Math.round(details.seekTime * 1000)));
+      }
+    });
+
+    const cur = snap?.current_track;
+    if (typeof window !== 'undefined' && 'MediaMetadata' in window) {
+      if (cur) {
+        const rawArt = cur.art_url?.trim();
+        const artSrc = rawArt
+          ? rawArt.startsWith('/')
+            ? `${window.location.origin}${rawArt}`
+            : rawArt
+          : null;
+        ms.metadata = new window.MediaMetadata({
+          title: cur.title || 'Imp',
+          artist: currentTrackArtistsKey || 'Unknown Artist',
+          album: cur.album || '',
+          artwork: artSrc ? [{ src: artSrc }] : [],
+        });
+      } else {
+        ms.metadata = new window.MediaMetadata({
+          title: 'Imp',
+          artist: 'Ready to Play',
+          album: '',
+          artwork: [],
+        });
+      }
+    }
+    ms.playbackState = cur && snap?.is_playing ? 'playing' : 'paused';
+  }, [
+    snap?.current_track?.uri,
+    snap?.current_track?.title,
+    currentTrackArtistsKey,
+    snap?.current_track?.album,
+    snap?.current_track?.art_url,
+    snap?.is_playing,
+  ]);
+
   // 1b. Auto-reload open UI window when background daemon restarts on a new version (e.g. after CLI `simp update`)
   const knownDaemonVersionRef = useRef<string | null>(null);
   useEffect(() => {

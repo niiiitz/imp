@@ -233,7 +233,69 @@ mod macos_mpris {
         MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition,
         PlatformConfig, SeekDirection,
     };
+    use std::cell::RefCell;
     use std::time::Duration;
+
+    thread_local! {
+        static MAIN_MEDIA_CONTROLS: RefCell<Option<MediaControls>> = const { RefCell::new(None) };
+    }
+
+    extern "C" {
+        static MPNowPlayingInfoPropertyPlaybackRate: cocoa::base::id;
+    }
+
+    fn with_main_media_controls(f: impl FnOnce(&mut MediaControls)) {
+        MAIN_MEDIA_CONTROLS.with(|cell| {
+            if let Ok(mut slot) = cell.try_borrow_mut() {
+                if let Some(ref mut controls) = *slot {
+                    f(controls);
+                }
+            }
+        });
+    }
+
+    unsafe fn set_now_playing_playback_rate(rate: f64) {
+        use cocoa::base::{id, nil};
+        use objc::{class, msg_send, sel, sel_impl};
+
+        let media_center: id = msg_send![class!(MPNowPlayingInfoCenter), defaultCenter];
+        let now_playing: id = msg_send![class!(NSMutableDictionary), dictionary];
+        let prev_now_playing: id = msg_send![media_center, nowPlayingInfo];
+        if prev_now_playing != nil {
+            let _: () = msg_send![now_playing, addEntriesFromDictionary: prev_now_playing];
+        }
+        let rate_num: id = msg_send![class!(NSNumber), numberWithDouble: rate];
+        let _: () =
+            msg_send![now_playing, setObject: rate_num forKey: MPNowPlayingInfoPropertyPlaybackRate];
+        let _: () = msg_send![media_center, setNowPlayingInfo: now_playing];
+    }
+
+    fn set_idle_now_playing_metadata(controls: &mut MediaControls) {
+        let _ = controls.set_metadata(MediaMetadata {
+            title: Some("Imp"),
+            artist: Some("Ready to Play"),
+            album: None,
+            duration: None,
+            cover_url: None,
+        });
+    }
+
+    pub(crate) fn build_macos_playback(
+        has_track: bool,
+        is_playing: bool,
+        position_ms: u32,
+    ) -> MediaPlayback {
+        let progress = Some(MediaPosition(Duration::from_millis(position_ms as u64)));
+        if has_track && is_playing {
+            MediaPlayback::Playing { progress }
+        } else if has_track {
+            MediaPlayback::Paused { progress }
+        } else {
+            // Keep Now Playing session alive as Paused (never Stopped) while Imp is running so macOS
+            // routes hardware media keys to Imp instead of launching Music.app.
+            MediaPlayback::Paused { progress: None }
+        }
+    }
 
     fn normalize_cover_url(raw: Option<&str>) -> Option<String> {
         let s = raw?.trim();
@@ -251,7 +313,9 @@ mod macos_mpris {
         state: Arc<Mutex<OrchestratorSnapshot>>,
         cmd_tx: mpsc::UnboundedSender<AudioCommand>,
     ) {
-        // Attach MPRemoteCommandCenter on the main dispatch queue so macOS registers media keys cleanly
+        // Attach MPRemoteCommandCenter once on the main dispatch queue and retain the handle in
+        // `MAIN_MEDIA_CONTROLS`. Constructing/dropping temporary `MediaControls` detaches all targets
+        // via `Drop::drop -> detach()`, which causes macOS to route media keys to Music.app.
         let tx_attach = cmd_tx.clone();
         dispatch::Queue::main().exec_async(move || {
             if let Ok(mut controls) = MediaControls::new(PlatformConfig {
@@ -297,16 +361,22 @@ mod macos_mpris {
                     }
                     _ => {}
                 });
-                // Keep `controls` alive for the lifetime of the process
-                std::mem::forget(controls);
+                set_idle_now_playing_metadata(&mut controls);
+                let _ = controls.set_playback(build_macos_playback(false, false, 0));
+                unsafe {
+                    set_now_playing_playback_rate(0.0);
+                }
+                MAIN_MEDIA_CONTROLS.with(|cell| {
+                    *cell.borrow_mut() = Some(controls);
+                });
             }
         });
 
-        let mut last_meta_sig = String::new();
-        let mut last_play_sig = String::new();
+        let mut last_meta_sig = "__init__".to_string();
+        let mut last_play_sig = "__init__".to_string();
 
         loop {
-            std::thread::sleep(Duration::from_millis(450));
+            std::thread::sleep(Duration::from_millis(250));
 
             let (current_track, is_playing, position_ms) = {
                 let Ok(st) = state.lock() else {
@@ -317,11 +387,12 @@ mod macos_mpris {
 
             let meta_sig = if let Some(ref t) = current_track {
                 format!(
-                    "{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{}|{}|{}",
                     t.uri,
                     t.title,
                     t.artists.join(","),
                     t.album,
+                    t.duration_ms,
                     t.art_url.as_deref().unwrap_or("")
                 )
             } else {
@@ -336,11 +407,7 @@ mod macos_mpris {
                 if let Some(track) = current_track.clone() {
                     let cover = normalize_cover_url(track.art_url.as_deref());
                     dispatch::Queue::main().exec_async(move || {
-                        if let Ok(mut controls) = MediaControls::new(PlatformConfig {
-                            dbus_name: "org.imp.player",
-                            display_name: "Imp",
-                            hwnd: None,
-                        }) {
+                        with_main_media_controls(|controls| {
                             let artist = if track.artists.is_empty() {
                                 None
                             } else {
@@ -363,7 +430,11 @@ mod macos_mpris {
                                 duration,
                                 cover_url: cover.as_deref(),
                             });
-                        }
+                        });
+                    });
+                } else {
+                    dispatch::Queue::main().exec_async(move || {
+                        with_main_media_controls(set_idle_now_playing_metadata);
                     });
                 }
             }
@@ -372,23 +443,46 @@ mod macos_mpris {
                 last_play_sig = play_sig;
                 let has_track = current_track.is_some();
                 dispatch::Queue::main().exec_async(move || {
-                    if let Ok(mut controls) = MediaControls::new(PlatformConfig {
-                        dbus_name: "org.imp.player",
-                        display_name: "Imp",
-                        hwnd: None,
-                    }) {
-                        let progress = Some(MediaPosition(Duration::from_millis(position_ms as u64)));
-                        let pb = if !has_track {
-                            MediaPlayback::Stopped
-                        } else if is_playing {
-                            MediaPlayback::Playing { progress }
-                        } else {
-                            MediaPlayback::Paused { progress }
-                        };
-                        let _ = controls.set_playback(pb);
-                    }
+                    with_main_media_controls(|controls| {
+                        let _ = controls
+                            .set_playback(build_macos_playback(has_track, is_playing, position_ms));
+                        unsafe {
+                            set_now_playing_playback_rate(if has_track && is_playing {
+                                1.0
+                            } else {
+                                0.0
+                            });
+                        }
+                    });
                 });
             }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::build_macos_playback;
+        use souvlaki::{MediaPlayback, MediaPosition};
+        use std::time::Duration;
+
+        #[test]
+        fn test_macos_now_playing_keeps_paused_when_idle_and_tracks_playback() {
+            assert_eq!(
+                build_macos_playback(false, false, 0),
+                MediaPlayback::Paused { progress: None }
+            );
+            assert_eq!(
+                build_macos_playback(true, true, 12_345),
+                MediaPlayback::Playing {
+                    progress: Some(MediaPosition(Duration::from_millis(12_345)))
+                }
+            );
+            assert_eq!(
+                build_macos_playback(true, false, 4_200),
+                MediaPlayback::Paused {
+                    progress: Some(MediaPosition(Duration::from_millis(4_200)))
+                }
+            );
         }
     }
 }

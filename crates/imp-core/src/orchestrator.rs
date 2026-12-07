@@ -541,7 +541,7 @@ impl AudioOrchestrator {
                     let ui_vid = st
                         .current_track
                         .as_ref()
-                        .map(|t| is_ui_video_track_uri(&t.uri))
+                        .map(is_ui_video_track)
                         .unwrap_or(false);
                     (st.active_engine, ui_vid, !st.queue.is_empty(), st.queue_index)
                 };
@@ -610,7 +610,7 @@ impl AudioOrchestrator {
                     let ui_vid = st
                         .current_track
                         .as_ref()
-                        .map(|t| is_ui_video_track_uri(&t.uri))
+                        .map(is_ui_video_track)
                         .unwrap_or(false);
                     (st.active_engine, dur, ui_vid)
                 };
@@ -2223,7 +2223,7 @@ impl AudioOrchestrator {
             return;
         };
 
-        let engine = if is_ui_video_track_uri(&track.uri) {
+        let engine = if is_ui_video_track(&track) {
             ActiveEngine::None
         } else if track.uri.starts_with("applemusic:") {
             ActiveEngine::AppleMusic
