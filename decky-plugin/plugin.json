@@ -1,11 +1,11 @@
 {
   "name": "Imp",
-  "author": "Imp Contributors",
+  "author": "niiiitz",
   "flags": [],
   "api_version": 1,
   "publish": {
     "tags": ["audio", "music", "media", "soundtrack", "mpris"],
-    "description": "Interactive Media Player (Imp) — Quick Access Menu drawer connected directly to imp-daemon (:18888).",
+    "description": "Interactive Media Player (Imp) — Quick Access Menu drawer for a gamepad-centric media player",
     "image": "https://raw.githubusercontent.com/niiiitz/imp/main/ui/public/simp-icon-dark.png"
   }
 }
