@@ -1,6 +1,10 @@
 {
   "name": "imp-decky",
-  "version": "1.4.1",
+  "version": "1.4.2",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/niiiitz/imp"
+  },
   "private": true,
   "type": "module",
   "main": "dist/index.js",
