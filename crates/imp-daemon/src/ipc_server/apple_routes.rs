@@ -382,8 +382,14 @@ pub(super) async fn apple_playlist_add_tracks_handler(
     .await;
     match res {
         Ok(Ok(())) => Json(serde_json::json!({ "ok": true })),
-        Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        Ok(Err(e)) => {
+            tracing::warn!("POST /api/apple/playlist-add-tracks failed: {e:#}");
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
+        }
+        Err(e) => {
+            tracing::warn!("POST /api/apple/playlist-add-tracks task failed: {e}");
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
+        }
     }
 }
 
@@ -412,8 +418,14 @@ pub(super) async fn apple_playlist_create_handler(
     .await;
     match res {
         Ok(Ok(pl)) => Json(serde_json::json!({ "ok": true, "data": pl })),
-        Ok(Err(e)) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
-        Err(e) => Json(serde_json::json!({ "ok": false, "error": e.to_string() })),
+        Ok(Err(e)) => {
+            tracing::warn!("POST /api/apple/playlist-create failed: {e:#}");
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
+        }
+        Err(e) => {
+            tracing::warn!("POST /api/apple/playlist-create task failed: {e}");
+            Json(serde_json::json!({ "ok": false, "error": e.to_string() }))
+        }
     }
 }
 

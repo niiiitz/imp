@@ -449,6 +449,14 @@ pub(crate) fn apple_get_json(url: &str, dev_token: &str, user_token: &str) -> Re
     serde_json::from_slice(&bytes).context("Invalid JSON from Apple Music API")
 }
 
+/// Parses an Apple Music POST response body, treating empty `204 No Content` bodies as `Value::Null`.
+fn parse_apple_post_response(bytes: &[u8]) -> Result<Value> {
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(bytes).context("Invalid JSON from Apple Music POST")
+}
+
 /// Executes an authenticated `POST` request with JSON body against Apple Music endpoints
 /// using the in-process `http_pool` (`libcurl.so.4` HTTP/2 connection pool).
 pub(crate) fn apple_post_json(url: &str, dev_token: &str, user_token: &str, body: &Value) -> Result<Value> {
@@ -466,7 +474,7 @@ pub(crate) fn apple_post_json(url: &str, dev_token: &str, user_token: &str, body
     let bytes = crate::http_pool::http_post_bytes(url, &headers, &body_bytes, 15)
         .with_context(|| format!("Apple Music API POST failed ({url})"))?;
 
-    serde_json::from_slice(&bytes).context("Invalid JSON from Apple Music POST")
+    parse_apple_post_response(&bytes)
 }
 
 pub fn get_storefront(dev_token: &str, user_token: &str) -> String {
@@ -899,5 +907,17 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("mzstatic.com"));
+    }
+
+    #[test]
+    fn test_parse_apple_post_response_allows_empty_204_body() {
+        assert_eq!(parse_apple_post_response(b"").unwrap(), Value::Null);
+        assert_eq!(
+            parse_apple_post_response(b"  \r\n\t ").unwrap(),
+            Value::Null
+        );
+        let json = parse_apple_post_response(br#"{"data":[{"id":"p.123"}]}"#).unwrap();
+        assert_eq!(json.pointer("/data/0/id").and_then(|v| v.as_str()), Some("p.123"));
+        assert!(parse_apple_post_response(b"not-json").is_err());
     }
 }
