@@ -101,6 +101,11 @@ const UNIFIED_SCENE_RENDERERS: Record<
   avs_v2: renderAvsV2Scene,
 };
 
+const DEFAULT_VIGNETTE_BG =
+  'radial-gradient(ellipse 52% 48% at 56% 52%, rgba(0, 0, 0, 0.58) 0%, rgba(0, 0, 0, 0.28) 55%, rgba(0, 0, 0, 0.82) 100%)';
+const SANCTUM_VIGNETTE_BG =
+  'radial-gradient(ellipse 84% 82% at 50% 50%, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.06) 72%, rgba(0, 0, 0, 0.52) 100%)';
+
 interface Props {
   mode: VisualizerMode;
   enabledScenes?: VisualizerEngine[];
@@ -175,6 +180,7 @@ export const PlayerBackgroundVisualizer: React.FC<Props> = ({
   );
   onActiveEngineChangeRef.current = onActiveEngineChange;
   const lastReportedEngineRef = useRef<VisualizerEngine | null>(null);
+  const vignetteDivRef = useRef<HTMLDivElement | null>(null);
   const isPlayingRef = useRef<boolean>(isPlaying);
   isPlayingRef.current = isPlaying;
   const hiddenRef = useRef<boolean>(hidden);
@@ -1006,6 +1012,10 @@ export const PlayerBackgroundVisualizer: React.FC<Props> = ({
 
       if (lastReportedEngineRef.current !== activeMode) {
         lastReportedEngineRef.current = activeMode;
+        if (vignetteDivRef.current) {
+          vignetteDivRef.current.style.background =
+            activeMode === 'sanctum_odyssey' ? SANCTUM_VIGNETTE_BG : DEFAULT_VIGNETTE_BG;
+        }
         if (onActiveEngineChangeRef.current) {
           onActiveEngineChangeRef.current(activeMode);
         }
@@ -1187,6 +1197,7 @@ export const PlayerBackgroundVisualizer: React.FC<Props> = ({
         artRgb: artSquareRgbRef.current,
         activeLyric: activeLyricRef.current || null,
         nextLyric: nextLyricRef.current || null,
+        hasLyrics: hasLyricsRef.current,
         activeComment: effectiveComment,
         commentAvatarImg: effectiveAvatarImg || commentAvatarImgRef.current,
         trackTitle: trackRef.current?.title || '',
@@ -1350,11 +1361,13 @@ export const PlayerBackgroundVisualizer: React.FC<Props> = ({
       />
       {/* Static Zero-CPU True OLED #000000 Center Cushion & Outer Vignette */}
       <div
+        ref={vignetteDivRef}
         style={{
           position: 'fixed',
           inset: 0,
           background:
-            'radial-gradient(ellipse 52% 48% at 56% 52%, rgba(0, 0, 0, 0.58) 0%, rgba(0, 0, 0, 0.28) 55%, rgba(0, 0, 0, 0.82) 100%)',
+            mode === 'sanctum_odyssey' ? SANCTUM_VIGNETTE_BG : DEFAULT_VIGNETTE_BG,
+          transition: 'background 320ms ease',
         }}
       />
     </div>

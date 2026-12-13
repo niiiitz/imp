@@ -10,6 +10,92 @@ import {
 } from './classicShared';
 import { ICOSAHEDRON_MESH_3D } from './lowPoly3d';
 
+const OCTAGON_UNIT_VERTS: ReadonlyArray<readonly [number, number]> = Array.from(
+  { length: 8 },
+  (_, k) => {
+    const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
+    return [Math.cos(a), Math.sin(a)] as const;
+  },
+);
+
+const AVS_SPIN_AXES: ReadonlyArray<readonly [number, number, number]> = (
+  [
+    [0.18, 0.96, 0.14],
+    [0.54, 0.72, 0.43],
+    [-0.46, 0.78, 0.42],
+    [0.82, 0.42, -0.39],
+    [-0.64, -0.58, 0.5],
+    [0.24, -0.88, -0.41],
+  ] as const
+).map(([x, y, z]) => {
+  const len = Math.hypot(x, y, z) || 1;
+  return [x / len, y / len, z / len] as const;
+});
+
+const avsArtSpinState = {
+  qx: 0,
+  qy: 0,
+  qz: 0,
+  qw: 1,
+  wx: AVS_SPIN_AXES[0][0],
+  wy: AVS_SPIN_AXES[0][1],
+  wz: AVS_SPIN_AXES[0][2],
+  tx: AVS_SPIN_AXES[0][0],
+  ty: AVS_SPIN_AXES[0][1],
+  tz: AVS_SPIN_AXES[0][2],
+  axisIdx: 0,
+  dropCooldown: 0,
+  lastTimeSec: -1,
+};
+
+function stepAvsArtSpin(dt: number, timeSec: number, bpm: number, beat: number, drop: number): void {
+  const gap = avsArtSpinState.lastTimeSec >= 0 ? Math.abs(timeSec - avsArtSpinState.lastTimeSec) : 0;
+  avsArtSpinState.lastTimeSec = timeSec;
+  if (dt <= 0 || gap > 2.0) return;
+
+  const safeDt = Math.min(0.06, dt);
+  avsArtSpinState.dropCooldown = Math.max(0, avsArtSpinState.dropCooldown - safeDt);
+
+  if (drop > 0.32 && avsArtSpinState.dropCooldown <= 0) {
+    avsArtSpinState.axisIdx = (avsArtSpinState.axisIdx + 1) % AVS_SPIN_AXES.length;
+    const [nx, ny, nz] = AVS_SPIN_AXES[avsArtSpinState.axisIdx];
+    avsArtSpinState.tx = nx;
+    avsArtSpinState.ty = ny;
+    avsArtSpinState.tz = nz;
+    avsArtSpinState.dropCooldown = 1.8;
+  }
+
+  const axisLerp = 1 - Math.exp(-safeDt * 3.0);
+  const wx = avsArtSpinState.wx + (avsArtSpinState.tx - avsArtSpinState.wx) * axisLerp;
+  const wy = avsArtSpinState.wy + (avsArtSpinState.ty - avsArtSpinState.wy) * axisLerp;
+  const wz = avsArtSpinState.wz + (avsArtSpinState.tz - avsArtSpinState.wz) * axisLerp;
+  const wLen = Math.hypot(wx, wy, wz) || 1;
+  avsArtSpinState.wx = wx / wLen;
+  avsArtSpinState.wy = wy / wLen;
+  avsArtSpinState.wz = wz / wLen;
+
+  const safeBpm = Math.max(60, Math.min(200, bpm || 120));
+  const bpmFactor = safeBpm / 120;
+  const angularSpeed = 0.78 * bpmFactor * (1 + beat * 0.25 + drop * 0.45);
+  const halfAngle = angularSpeed * safeDt * 0.5;
+  const s = Math.sin(halfAngle);
+  const dqX = avsArtSpinState.wx * s;
+  const dqY = avsArtSpinState.wy * s;
+  const dqZ = avsArtSpinState.wz * s;
+  const dqW = Math.cos(halfAngle);
+
+  const { qx, qy, qz, qw } = avsArtSpinState;
+  const nx = dqW * qx + dqX * qw + dqY * qz - dqZ * qy;
+  const ny = dqW * qy - dqX * qz + dqY * qw + dqZ * qx;
+  const nz = dqW * qz + dqX * qy - dqY * qx + dqZ * qw;
+  const nw = dqW * qw - dqX * qx - dqY * qy - dqZ * qz;
+  const qLen = Math.hypot(nx, ny, nz, nw) || 1;
+  avsArtSpinState.qx = nx / qLen;
+  avsArtSpinState.qy = ny / qLen;
+  avsArtSpinState.qz = nz / qLen;
+  avsArtSpinState.qw = nw / qLen;
+}
+
 /**
  * Mode 21: Winamp AVS V2 [Feedback Tunnel + 3D Polyhedron Cage with Spinning Inner Artwork]
  * - Uses V1's clean Winamp AVS feedback zoom/rotation tunnel (`feedbackCanvasRef`), concentric
@@ -22,6 +108,7 @@ export function renderAvsV2Scene(scene: SceneRenderContext, rt: ClassicSceneRunt
     ctx,
     dt,
     timeSec,
+    bpm,
     beat,
     trans,
     drop,
@@ -233,36 +320,79 @@ export function renderAvsV2Scene(scene: SceneRenderContext, rt: ClassicSceneRunt
     fbCtx.drawImage(ctx.canvas, 0, 0, CANVAS_W, CANVAS_H);
   }
 
-  // 6. Spinning 3D Album Artwork Suspended INSIDE the Polyhedron Die!
-  //    Drawn after feedback capture so the album cover never smears into the background tunnel,
-  //    and drawn BEFORE the front hemisphere of the die so the wireframe struts pass in front of the art!
+  // 6. Double-Sided Free-Rotating 3D Octagonal Album Artwork Inside the Polyhedron Die!
+  //    Quaternion-integrated around BPM-scaled speed & beat-drop-reactive spin axes, with front
+  //    and back artwork faces + bevel thickness so continuous rotation never reverses or snaps.
+  stepAvsArtSpin(dt, timeSec, bpm, beat, drop);
   const innerArtRadius = dieScale * 0.62;
-  const spinYCos = Math.cos(timeSec * 0.95);
-  const spinXScale = Math.sign(spinYCos || 1) * Math.max(0.22, Math.abs(spinYCos));
-  const spinTilt = Math.sin(timeSec * 0.55) * 0.22;
+  const halfThick = innerArtRadius * 0.085;
+  const { qx, qy, qz, qw } = avsArtSpinState;
+  const ux = 1 - 2 * (qy * qy + qz * qz);
+  const uy = 2 * (qx * qy + qw * qz);
+  const uz = 2 * (qx * qz - qw * qy);
+  const vx = 2 * (qx * qy - qw * qz);
+  const vy = 1 - 2 * (qx * qx + qz * qz);
+  const vz = 2 * (qy * qz + qw * qx);
+  const nx = 2 * (qx * qz + qw * qy);
+  const ny = 2 * (qy * qz - qw * qx);
+  const nz = 1 - 2 * (qx * qx + qy * qy);
+
+  const frontVerts: [number, number][] = [];
+  const backVerts: [number, number][] = [];
+  for (let k = 0; k < 8; k++) {
+    const [ca, sa] = OCTAGON_UNIT_VERTS[k];
+    const px = (ca * ux + sa * vx) * innerArtRadius;
+    const py = (ca * uy + sa * vy) * innerArtRadius;
+    frontVerts.push([cx + px + nx * halfThick, cy + py + ny * halfThick]);
+    backVerts.push([cx + px - nx * halfThick, cy + py - ny * halfThick]);
+  }
+
+  // Draw visible bevel edge quads first so edge-on transitions read as a solid 3D medallion
+  ctx.lineWidth = 1.0;
+  for (let k = 0; k < 8; k++) {
+    const next = (k + 1) & 7;
+    const [ca0, sa0] = OCTAGON_UNIT_VERTS[k];
+    const [ca1, sa1] = OCTAGON_UNIT_VERTS[next];
+    const midCos = (ca0 + ca1) * 0.5;
+    const midSin = (sa0 + sa1) * 0.5;
+    const edgeNz = midCos * uz + midSin * vz;
+    if (edgeNz < -0.04) continue;
+    const edgeShade = Math.max(0, edgeNz);
+    ctx.fillStyle = rgbToCss(palette[4], 0.55 + edgeShade * 0.35);
+    ctx.strokeStyle = rgbToCss(palette[6], 0.55);
+    ctx.beginPath();
+    ctx.moveTo(frontVerts[k][0], frontVerts[k][1]);
+    ctx.lineTo(frontVerts[next][0], frontVerts[next][1]);
+    ctx.lineTo(backVerts[next][0], backVerts[next][1]);
+    ctx.lineTo(backVerts[k][0], backVerts[k][1]);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  const showingFront = nz >= 0;
+  const faceVerts = showingFront ? frontVerts : backVerts;
+  const faceSign = showingFront ? 1 : -1;
+  const faceCx = cx + nx * halfThick * faceSign;
+  const faceCy = cy + ny * halfThick * faceSign;
+  const facing = Math.abs(nz);
 
   ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(spinTilt);
-  ctx.scale(spinXScale, 1);
-
-  // Octagonal bevel clip so the spinning artwork sits naturally inside the 3D polyhedron cavity
   ctx.beginPath();
   for (let k = 0; k < 8; k++) {
-    const a = (k / 8) * Math.PI * 2 + Math.PI / 8;
-    const px = Math.cos(a) * innerArtRadius;
-    const py = Math.sin(a) * innerArtRadius;
-    if (k === 0) ctx.moveTo(px, py);
-    else ctx.lineTo(px, py);
+    if (k === 0) ctx.moveTo(faceVerts[k][0], faceVerts[k][1]);
+    else ctx.lineTo(faceVerts[k][0], faceVerts[k][1]);
   }
   ctx.closePath();
-  ctx.fillStyle = 'rgba(4, 6, 12, 0.82)';
+  ctx.fillStyle = 'rgba(4, 6, 12, 0.88)';
   ctx.fill();
 
-  if (artReady && artCanvas) {
+  if (artReady && artCanvas && facing >= 0.008) {
     ctx.save();
     ctx.clip();
-    ctx.globalAlpha = 0.88 + beat * 0.12;
+    // Front face renders upright; back face naturally renders as a horizontal mirror flip
+    ctx.transform(ux, uy, vx, vy, faceCx, faceCy);
+    ctx.globalAlpha = (0.58 + 0.42 * facing) * (0.9 + beat * 0.1);
     ctx.drawImage(
       artCanvas,
       -innerArtRadius,
@@ -273,8 +403,8 @@ export function renderAvsV2Scene(scene: SceneRenderContext, rt: ClassicSceneRunt
     ctx.restore();
   }
 
-  // Crisp inner octagonal rim around the spinning album cover
-  ctx.strokeStyle = rgbToCss(palette[6], 0.85);
+  // Crisp inner octagonal rim around the visible artwork face
+  ctx.strokeStyle = rgbToCss(palette[6], 0.72 + facing * 0.23);
   ctx.lineWidth = 1.6;
   ctx.stroke();
   ctx.restore();

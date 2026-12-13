@@ -165,6 +165,7 @@ const sanctumState = {
   banterPairIdx: 0,
   banterTurnTimer: 0,
   exchangeCount: 0,
+  trackHasLyrics: false,
   lastLyricSeen: '',
   linesSpokenInTurn: 0,
   turnLines: [] as string[],
@@ -197,6 +198,7 @@ function resetSanctumState(trackKey: string): void {
   sanctumState.banterPairIdx = 0;
   sanctumState.banterTurnTimer = 0;
   sanctumState.exchangeCount = 0;
+  sanctumState.trackHasLyrics = false;
   sanctumState.lastLyricSeen = '';
   sanctumState.linesSpokenInTurn = 0;
   sanctumState.turnLines = [];
@@ -1431,6 +1433,8 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
     artCanvas,
     artReady,
     activeLyric,
+    nextLyric,
+    hasLyrics,
     activeComment,
     commentAvatarImg,
     trackTitle,
@@ -1458,6 +1462,11 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
 
   const cleanLyric = (activeLyric || '').trim();
   const hasActiveLyric = cleanLyric.length > 0;
+  if (hasLyrics || hasActiveLyric || Boolean(nextLyric && nextLyric.trim().length > 0)) {
+    sanctumState.trackHasLyrics = true;
+  }
+  const suppressBuiltInBanter = sanctumState.trackHasLyrics;
+  const isSpeakingNow = !suppressBuiltInBanter || hasActiveLyric;
   const currentMonster = MONSTER_ROSTER[sanctumState.bossIndex % MONSTER_ROSTER.length];
   const currentWeapon = SUB_WEAPONS[sanctumState.weaponIndex % SUB_WEAPONS.length];
 
@@ -1502,23 +1511,25 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
         }
       } else {
         sanctumState.lyricGapSec += safeDt;
-        sanctumState.banterTurnTimer += safeDt;
-        if (sanctumState.banterTurnTimer >= 4.8) {
-          sanctumState.banterTurnTimer = 0;
-          if (sanctumState.speaker === 'monster') {
-            sanctumState.speaker = 'hero';
-          } else {
-            sanctumState.speaker = 'monster';
-            sanctumState.banterPairIdx =
-              (sanctumState.banterPairIdx + 1) % currentMonster.exchanges.length;
+        if (!suppressBuiltInBanter) {
+          sanctumState.banterTurnTimer += safeDt;
+          if (sanctumState.banterTurnTimer >= 4.8) {
+            sanctumState.banterTurnTimer = 0;
+            if (sanctumState.speaker === 'monster') {
+              sanctumState.speaker = 'hero';
+            } else {
+              sanctumState.speaker = 'monster';
+              sanctumState.banterPairIdx =
+                (sanctumState.banterPairIdx + 1) % currentMonster.exchanges.length;
+            }
+            sanctumState.exchangeCount++;
+            sanctumState.lineReveal = 0.06;
           }
-          sanctumState.exchangeCount++;
-          sanctumState.lineReveal = 0.06;
         }
       }
 
       // After each side delivers a full verse/stanza exchange (or 4 banter turns / ~26s), Hero throws a sub-weapon!
-      const neededExchanges = hasActiveLyric ? 2 : 4;
+      const neededExchanges = hasActiveLyric || suppressBuiltInBanter ? 2 : 4;
       if (
         (sanctumState.exchangeCount >= neededExchanges && sanctumState.bossElapsed >= 14.0) ||
         sanctumState.bossElapsed >= 26.0
@@ -2019,7 +2030,7 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
     beat,
     midEnergy,
     sanctumState.throwAnimT,
-    sanctumState.speaker === 'hero',
+    sanctumState.speaker === 'hero' && isSpeakingNow,
     palette,
   );
 
@@ -2049,7 +2060,7 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
   }
 
   // Speaker glow halo around the ornate portrait frame
-  if (sanctumState.phase === 'banter' && sanctumState.speaker === 'monster') {
+  if (sanctumState.phase === 'banter' && sanctumState.speaker === 'monster' && isSpeakingNow) {
     const halo = ctx.createRadialGradient(0, 0, bossHalf * 0.7, 0, 0, bossHalf + 20);
     halo.addColorStop(0, rgbToCss(currentMonster.accentRgb, 0.34 + beat * 0.16));
     halo.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -2142,7 +2153,7 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
 
   // Ornate Double Gold-Filigree Boss Frame Border + Corner Rivets
   ctx.strokeStyle =
-    sanctumState.speaker === 'monster' && sanctumState.phase === 'banter'
+    sanctumState.speaker === 'monster' && sanctumState.phase === 'banter' && isSpeakingNow
       ? rgbToCss(currentMonster.accentRgb, 0.96)
       : rgbToCss(palette[6], 0.85);
   ctx.lineWidth = 2.4;
@@ -2165,22 +2176,6 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
     ctx.arc(rx, ry, 2.5, 0, Math.PI * 2);
     ctx.fill();
   }
-
-  // Boss Nameplate Bar directly beneath the portrait
-  const plateW = bossSize + 10;
-  ctx.fillStyle = 'rgba(8, 10, 22, 0.94)';
-  ctx.strokeStyle = rgbToCss(currentMonster.accentRgb, 0.9);
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.roundRect(-plateW * 0.5, bossHalf + 6, plateW, 16, 4);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.font = '800 8.5px "JetBrains Mono", monospace';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = '#f8fafc';
-  ctx.fillText(currentMonster.name, 0, bossHalf + 14.2);
 
   ctx.restore();
 
@@ -2248,149 +2243,152 @@ export function renderSanctumOdysseyScene(s: SceneRenderContext): void {
   // 13. Dual Alternating 16-Bit RPG Speech Boxes (Multi-Line Stanza Blocks):
   //     - Monster Box: Upper-Right beneath Boss Portrait (with pointer up to Portrait)
   //     - Hero Box:    Lower-Left aligned with Barbarian Hero (with pointer up to Hero)
+  //     - When the track has lyrics, built-in dialogue is deactivated so only lyrics appear.
   // =========================================================================
-  const isHeroSpeaker = sanctumState.speaker === 'hero';
-  const maxLineChars = isHeroSpeaker ? 36 : 31;
+  if (isSpeakingNow) {
+    const isHeroSpeaker = sanctumState.speaker === 'hero';
+    const maxLineChars = isHeroSpeaker ? 36 : 31;
 
-  // Build up to 3 lines for the active speaker's RPG stanza block:
-  // Previous lines in this stanza render slightly muted above the crisp active typewriter line!
-  const renderedRows: { text: string; active: boolean }[] = [];
-  if (hasActiveLyric && sanctumState.turnLines.length > 0) {
-    const history = sanctumState.turnLines;
-    const prevLines = history.slice(0, -1);
-    const activeRaw = history[history.length - 1];
-    const visibleChars = Math.max(1, Math.ceil(activeRaw.length * sanctumState.lineReveal));
-    const activeWrapped = splitIntoBalancedLines(activeRaw.slice(0, visibleChars), maxLineChars);
-    const prevSlots = Math.max(0, 3 - activeWrapped.length);
-    for (const pl of prevLines.slice(-prevSlots)) {
-      const trimmedPrev =
-        pl.length > maxLineChars + 2 ? `${pl.slice(0, maxLineChars).trim()}…` : pl;
-      renderedRows.push({ text: trimmedPrev, active: false });
+    // Build up to 3 lines for the active speaker's RPG stanza block:
+    // Previous lines in this stanza render slightly muted above the crisp active typewriter line!
+    const renderedRows: { text: string; active: boolean }[] = [];
+    if (hasActiveLyric && sanctumState.turnLines.length > 0) {
+      const history = sanctumState.turnLines;
+      const prevLines = history.slice(0, -1);
+      const activeRaw = history[history.length - 1];
+      const visibleChars = Math.max(1, Math.ceil(activeRaw.length * sanctumState.lineReveal));
+      const activeWrapped = splitIntoBalancedLines(activeRaw.slice(0, visibleChars), maxLineChars);
+      const prevSlots = Math.max(0, 3 - activeWrapped.length);
+      for (const pl of prevLines.slice(-prevSlots)) {
+        const trimmedPrev =
+          pl.length > maxLineChars + 2 ? `${pl.slice(0, maxLineChars).trim()}…` : pl;
+        renderedRows.push({ text: trimmedPrev, active: false });
+      }
+      for (const al of activeWrapped) {
+        renderedRows.push({ text: al, active: true });
+      }
+    } else {
+      const pair =
+        currentMonster.exchanges[sanctumState.banterPairIdx % currentMonster.exchanges.length];
+      const displayText = hasActiveLyric
+        ? cleanLyric
+        : sanctumState.speaker === 'monster'
+          ? pair[0]
+          : pair[1];
+      const visibleChars = Math.max(1, Math.ceil(displayText.length * sanctumState.lineReveal));
+      const wrapped = splitIntoBalancedLines(displayText.slice(0, visibleChars), maxLineChars);
+      for (const wl of wrapped) {
+        renderedRows.push({ text: wl, active: true });
+      }
     }
-    for (const al of activeWrapped) {
-      renderedRows.push({ text: al, active: true });
+
+    const longestLine = Math.max(...renderedRows.map((r) => r.text.length), 14);
+    const boxH = renderedRows.length * 15.5 + 24;
+
+    let boxW: number;
+    let boxX: number;
+    let boxY: number;
+    let tailTipX: number;
+    let tailTipY: number;
+    let tailBaseX: number;
+
+    if (isHeroSpeaker) {
+      // Lower-Left Dialogue Box aligned directly beneath/beside the Barbarian Hero
+      const maxHeroW = Math.max(180, Math.min(338, Math.round(vRight - vLeft - 32)));
+      boxW = Math.min(maxHeroW, Math.max(210, Math.round(longestLine * 7.0 + 36)));
+      boxX = Math.max(vLeft + 14, Math.min(vRight - boxW - 14, Math.min(cx - 42, platX - 6)));
+      boxY = Math.min(CANVAS_H - boxH - 10, cropBottomY - boxH - 8);
+      tailBaseX = Math.max(boxX + 26, Math.min(boxX + boxW - 26, heroX + 6));
+      tailTipX = heroX + 2;
+      tailTipY = boxY - 12;
+    } else {
+      // Upper-Right Dialogue Box aligned directly beneath the Monster Boss Portrait (clamped inside viewport)
+      const maxMonsterW = Math.max(180, Math.min(276, Math.round(vRight - vLeft - 32)));
+      boxW = Math.min(maxMonsterW, Math.max(204, Math.round(longestLine * 6.9 + 34)));
+      const preferredX = Math.max(cx + 22, bossCx + bossHalf + 10 - boxW);
+      boxX = Math.max(vLeft + 14, Math.min(vRight - boxW - 14, preferredX));
+      boxY = Math.min(
+        Math.max(bossCy + bossHalf + 18, 144),
+        cropBottomY - boxH - 14,
+      );
+      tailBaseX = Math.max(boxX + 26, Math.min(boxX + boxW - 26, bossCx));
+      tailTipX = Math.max(boxX + 18, Math.min(boxX + boxW - 18, bossCx));
+      tailTipY = boxY - 11;
     }
-  } else {
-    const pair =
-      currentMonster.exchanges[sanctumState.banterPairIdx % currentMonster.exchanges.length];
-    const displayText = hasActiveLyric
-      ? cleanLyric
-      : sanctumState.speaker === 'monster'
-        ? pair[0]
-        : pair[1];
-    const visibleChars = Math.max(1, Math.ceil(displayText.length * sanctumState.lineReveal));
-    const wrapped = splitIntoBalancedLines(displayText.slice(0, visibleChars), maxLineChars);
-    for (const wl of wrapped) {
-      renderedRows.push({ text: wl, active: true });
+
+    const speakerAccent: RgbTuple = isHeroSpeaker ? [56, 189, 248] : currentMonster.accentRgb;
+    const speakerLabel = isHeroSpeaker
+      ? hasActiveLyric
+        ? '♪ BARBARIAN HERO'
+        : 'BARBARIAN HERO'
+      : hasActiveLyric
+        ? `♪ ${currentMonster.name}`
+        : currentMonster.name;
+
+    ctx.save();
+    const dlgGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
+    dlgGrad.addColorStop(0, 'rgba(13, 19, 44, 0.94)');
+    dlgGrad.addColorStop(1, 'rgba(4, 6, 16, 0.97)');
+    ctx.fillStyle = dlgGrad;
+    ctx.strokeStyle = rgbToCss(speakerAccent, 0.95);
+    ctx.lineWidth = 2.0;
+
+    // Main rounded RPG dialogue box
+    ctx.beginPath();
+    ctx.roundRect(boxX, boxY, boxW, boxH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    // Speech-bubble pointer triangle pointing toward Hero or Monster Portrait
+    ctx.beginPath();
+    ctx.moveTo(tailBaseX - 7, boxY + 1);
+    ctx.lineTo(tailTipX, tailTipY);
+    ctx.lineTo(tailBaseX + 7, boxY + 1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Seam cover so pointer blends seamlessly into the box interior
+    ctx.fillStyle = 'rgba(12, 18, 40, 0.96)';
+    ctx.fillRect(tailBaseX - 6, boxY, 12, 3.5);
+
+    // Inner filigree trim
+    ctx.strokeStyle = rgbToCss(palette[6], 0.42);
+    ctx.lineWidth = 1.0;
+    ctx.beginPath();
+    ctx.roundRect(boxX + 3, boxY + 3, boxW - 6, boxH - 6, 4);
+    ctx.stroke();
+
+    // Speaker Name Tab (bottom-left for Hero, bottom-right for Monster)
+    ctx.font = '800 8px "JetBrains Mono", monospace';
+    const tabW = Math.max(88, speakerLabel.length * 5.7 + 16);
+    const tabX = isHeroSpeaker ? boxX + 10 : boxX + boxW - tabW - 10;
+    const tabY = boxY + boxH - 8;
+    ctx.fillStyle = 'rgba(7, 10, 22, 0.97)';
+    ctx.strokeStyle = rgbToCss(speakerAccent, 0.95);
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.roundRect(tabX, tabY, tabW, 14, 4);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = rgbToCss(lerpRgb(speakerAccent, [255, 255, 255], 0.42), 0.98);
+    ctx.fillText(speakerLabel, tabX + tabW * 0.5, tabY + 7.2);
+
+    // Dialogue text lines (stacked multi-line stanza block)
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (let i = 0; i < renderedRows.length; i++) {
+      const row = renderedRows[i];
+      ctx.font = row.active
+        ? '700 11.5px "JetBrains Mono", Georgia, serif'
+        : '600 10.5px "JetBrains Mono", Georgia, serif';
+      ctx.fillStyle = row.active ? '#f8fafc' : 'rgba(203, 213, 225, 0.62)';
+      ctx.fillText(row.text, boxX + boxW * 0.5, boxY + 16 + i * 15.5);
     }
+    ctx.restore();
   }
-
-  const longestLine = Math.max(...renderedRows.map((r) => r.text.length), 14);
-  const boxH = renderedRows.length * 15.5 + 24;
-
-  let boxW: number;
-  let boxX: number;
-  let boxY: number;
-  let tailTipX: number;
-  let tailTipY: number;
-  let tailBaseX: number;
-
-  if (isHeroSpeaker) {
-    // Lower-Left Dialogue Box aligned directly beneath/beside the Barbarian Hero
-    const maxHeroW = Math.max(180, Math.min(338, Math.round(vRight - vLeft - 32)));
-    boxW = Math.min(maxHeroW, Math.max(210, Math.round(longestLine * 7.0 + 36)));
-    boxX = Math.max(vLeft + 14, Math.min(vRight - boxW - 14, Math.min(cx - 42, platX - 6)));
-    boxY = Math.min(CANVAS_H - boxH - 10, cropBottomY - boxH - 8);
-    tailBaseX = Math.max(boxX + 26, Math.min(boxX + boxW - 26, heroX + 6));
-    tailTipX = heroX + 2;
-    tailTipY = boxY - 12;
-  } else {
-    // Upper-Right Dialogue Box aligned directly beneath the Monster Boss Portrait (clamped inside viewport)
-    const maxMonsterW = Math.max(180, Math.min(276, Math.round(vRight - vLeft - 32)));
-    boxW = Math.min(maxMonsterW, Math.max(204, Math.round(longestLine * 6.9 + 34)));
-    const preferredX = Math.max(cx + 22, bossCx + bossHalf + 10 - boxW);
-    boxX = Math.max(vLeft + 14, Math.min(vRight - boxW - 14, preferredX));
-    boxY = Math.min(
-      Math.max(bossCy + bossHalf + 30, 152),
-      cropBottomY - boxH - 14,
-    );
-    tailBaseX = Math.max(boxX + 26, Math.min(boxX + boxW - 26, bossCx));
-    tailTipX = Math.max(boxX + 18, Math.min(boxX + boxW - 18, bossCx));
-    tailTipY = boxY - 11;
-  }
-
-  const speakerAccent: RgbTuple = isHeroSpeaker ? [56, 189, 248] : currentMonster.accentRgb;
-  const speakerLabel = isHeroSpeaker
-    ? hasActiveLyric
-      ? '♪ BARBARIAN HERO'
-      : 'BARBARIAN HERO'
-    : hasActiveLyric
-      ? `♪ ${currentMonster.name}`
-      : currentMonster.name;
-
-  ctx.save();
-  const dlgGrad = ctx.createLinearGradient(boxX, boxY, boxX, boxY + boxH);
-  dlgGrad.addColorStop(0, 'rgba(13, 19, 44, 0.94)');
-  dlgGrad.addColorStop(1, 'rgba(4, 6, 16, 0.97)');
-  ctx.fillStyle = dlgGrad;
-  ctx.strokeStyle = rgbToCss(speakerAccent, 0.95);
-  ctx.lineWidth = 2.0;
-
-  // Main rounded RPG dialogue box
-  ctx.beginPath();
-  ctx.roundRect(boxX, boxY, boxW, boxH, 6);
-  ctx.fill();
-  ctx.stroke();
-
-  // Speech-bubble pointer triangle pointing toward Hero or Monster Portrait
-  ctx.beginPath();
-  ctx.moveTo(tailBaseX - 7, boxY + 1);
-  ctx.lineTo(tailTipX, tailTipY);
-  ctx.lineTo(tailBaseX + 7, boxY + 1);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-  // Seam cover so pointer blends seamlessly into the box interior
-  ctx.fillStyle = 'rgba(12, 18, 40, 0.96)';
-  ctx.fillRect(tailBaseX - 6, boxY, 12, 3.5);
-
-  // Inner filigree trim
-  ctx.strokeStyle = rgbToCss(palette[6], 0.42);
-  ctx.lineWidth = 1.0;
-  ctx.beginPath();
-  ctx.roundRect(boxX + 3, boxY + 3, boxW - 6, boxH - 6, 4);
-  ctx.stroke();
-
-  // Speaker Name Tab (bottom-left for Hero, bottom-right for Monster)
-  ctx.font = '800 8px "JetBrains Mono", monospace';
-  const tabW = Math.max(88, speakerLabel.length * 5.7 + 16);
-  const tabX = isHeroSpeaker ? boxX + 10 : boxX + boxW - tabW - 10;
-  const tabY = boxY + boxH - 8;
-  ctx.fillStyle = 'rgba(7, 10, 22, 0.97)';
-  ctx.strokeStyle = rgbToCss(speakerAccent, 0.95);
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.roundRect(tabX, tabY, tabW, 14, 4);
-  ctx.fill();
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillStyle = rgbToCss(lerpRgb(speakerAccent, [255, 255, 255], 0.42), 0.98);
-  ctx.fillText(speakerLabel, tabX + tabW * 0.5, tabY + 7.2);
-
-  // Dialogue text lines (stacked multi-line stanza block)
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  for (let i = 0; i < renderedRows.length; i++) {
-    const row = renderedRows[i];
-    ctx.font = row.active
-      ? '700 11.5px "JetBrains Mono", Georgia, serif'
-      : '600 10.5px "JetBrains Mono", Georgia, serif';
-    ctx.fillStyle = row.active ? '#f8fafc' : 'rgba(203, 213, 225, 0.62)';
-    ctx.fillText(row.text, boxX + boxW * 0.5, boxY + 16 + i * 15.5);
-  }
-  ctx.restore();
 
   // =========================================================================
   // 14. Top-Left SoundCloud Timed Comment Pill (Clear of Boss Portrait & Dialogue)

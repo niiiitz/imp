@@ -35,6 +35,8 @@ export interface SceneRenderContext {
   activeLyric: string | null;
   /** Next upcoming synced lyric line (or null) */
   nextLyric: string | null;
+  /** Whether the currently loaded track has lyrics (synced or plain) */
+  hasLyrics?: boolean;
   /** Attributed SoundCloud timed comment (@username + body + optional avatar_url) */
   activeComment: SoundCloudComment | null;
   /** Loaded HTMLImageElement for activeComment.avatar_url (when ready) */
